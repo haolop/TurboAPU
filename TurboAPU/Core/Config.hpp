@@ -64,6 +64,8 @@ struct Config {
                                  // Default is false so real failures are never masked.
     bool dumpPowerUpState {false}; // -tadump: panic inside wrapPowerUp with the
                                  // accelerator/HW-services probe before Apple's powerUp runs.
+    bool disableRdna2 {false};   // -tanordna2: disable RDNA 2 / GFX10.3 backend bring-up
+    bool hybridGpu {false};      // -tahybrid: opt-in hybrid dual-GPU mode (iGPU isLowPower=1)
 
     static void init();
     static const Config& current();

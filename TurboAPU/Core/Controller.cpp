@@ -6,6 +6,8 @@
 //  SPDX-License-Identifier: BSD-3-Clause
 //
 
+#include <Backends/Rdna2Gfx103/Rdna2Gfx103Backend.hpp>
+#include <Backends/Rdna2Gfx103/Rdna2Regs.hpp>
 #include <Backends/VegaGfx9/VegaGfx9Backend.hpp>
 #include <Core/Config.hpp>
 #include <Core/Controller.hpp>
@@ -181,6 +183,30 @@ void Controller::onPatcherLoad(KernelPatcher& patcher) {
                    dcnVersionName(hwProfile.dcn), vcnVersionName(hwProfile.vcn), pciDevice.hasExternalGpu() ? 1 : 0,
                    pciDevice.hasExternalAmdX6000Gpu() ? 1 : 0);
             pciDevice.publishDiagnostics(hwProfile, "vega-gfx9-active");
+            activeBackend->processPatcher(patcher);
+            return;
+        }
+    }
+
+    if (hwProfile.architecture == ApuArchitecture::Rdna2Gfx103) {
+        if (Config::current().disableRdna2) {
+            SYSLOG("TurboAPU", "RDNA 2 APU %s (0x%04X rev 0x%02X) disabled by -tanordna2", hwProfile.name,
+                   pciDevice.deviceId(), pciDevice.pciRevision());
+            pciDevice.publishDiagnostics(hwProfile, "rdna2-disabled");
+            activeBackend = nullptr;
+            return;
+        }
+        auto& backend = Rdna2Gfx103::Rdna2Gfx103Backend::singleton();
+        backend.configure(pciDevice);
+        if (backend.init()) {
+            activeBackend = &backend;
+            pciDevice.mapMmio(Rdna2Gfx103::kGcBase0 + Rdna2Gfx103::kGcmcVmFbLocationOffset);
+            SYSLOG("TurboAPU",
+                   "APU=%s (0x%04X rev 0x%02X) DCN=%s VCN=%s extGPU=%d extAmdX6000=%d hybrid=%d",
+                   hwProfile.name, pciDevice.deviceId(), pciDevice.pciRevision(), dcnVersionName(hwProfile.dcn),
+                   vcnVersionName(hwProfile.vcn), pciDevice.hasExternalGpu() ? 1 : 0,
+                   pciDevice.hasExternalAmdX6000Gpu() ? 1 : 0, Config::current().hybridGpu ? 1 : 0);
+            pciDevice.publishDiagnostics(hwProfile, "rdna2-gfx103-active");
             activeBackend->processPatcher(patcher);
             return;
         }

@@ -92,12 +92,12 @@ int main() {
         auto rembrandt = lookupApuProfile(0x1681, 0x00);
         assert(rembrandt.family == ApuFamily::Rembrandt);
         assert(rembrandt.architecture == ApuArchitecture::Rdna2Gfx103);
-        assert(!rembrandt.supported);
+        assert(rembrandt.supported);
 
         auto rembrandtAlt = lookupApuProfile(0x164D, 0x00);
         assert(rembrandtAlt.family == ApuFamily::Rembrandt);
         assert(rembrandtAlt.architecture == ApuArchitecture::Rdna2Gfx103);
-        assert(!rembrandtAlt.supported);
+        assert(rembrandtAlt.supported);
 
         auto mendocino = lookupApuProfile(0x1506, 0x00);
         assert(mendocino.family == ApuFamily::Mendocino);

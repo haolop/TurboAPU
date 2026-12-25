@@ -37,6 +37,8 @@ void Config::init() {
     gConfig.unifiedMemory    = hasBootArg("-tauma");
     gConfig.suppressGpuFatal = hasBootArg("-tasuppressgpu");
     gConfig.dumpPowerUpState = hasBootArg("-tadump");
+    gConfig.disableRdna2     = hasBootArg("-tanordna2");
+    gConfig.hybridGpu        = hasBootArg("-tahybrid");
 
     uint32_t perfVal = static_cast<uint32_t>(GpuPerfMode::Balanced);
     if (PE_parse_boot_argn("-taperf", &perfVal, sizeof(perfVal))) {
@@ -65,6 +67,12 @@ void Config::init() {
     }
     if (gConfig.unifiedMemory) {
         SYSLOG("TurboAPU", "boot-arg -tauma: enabling the experimental unified-memory path");
+    }
+    if (gConfig.disableRdna2) {
+        SYSLOG("TurboAPU", "boot-arg -tanordna2: RDNA 2 backend disabled");
+    }
+    if (gConfig.hybridGpu) {
+        SYSLOG("TurboAPU", "boot-arg -tahybrid: enabling opt-in hybrid dual-GPU mode");
     }
 }
 

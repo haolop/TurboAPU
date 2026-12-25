@@ -1,0 +1,143 @@
+//
+//  test_rdna2_core.cpp
+//  TurboAPU
+//
+//  Copyright (c) 2026 weachy.
+//  SPDX-License-Identifier: BSD-3-Clause
+//
+
+#include <Backends/Rdna2Gfx103/Rdna2Firmware.hpp>
+#include <Backends/Rdna2Gfx103/Rdna2Regs.hpp>
+#include <Backends/Rdna2Gfx103/Rdna2Smu.hpp>
+#include <Backends/Rdna2Gfx103/Rdna2Vbios.hpp>
+#include <Core/HardwareProfile.hpp>
+#include <cassert>
+#include <cstdio>
+#include <cstring>
+#include <initializer_list>
+
+using namespace TurboAPU;
+using namespace TurboAPU::Rdna2Gfx103;
+
+namespace {
+
+void writeLe16(uint8_t* p, uint16_t v) {
+    p[0] = static_cast<uint8_t>(v & 0xFFU);
+    p[1] = static_cast<uint8_t>((v >> 8U) & 0xFFU);
+}
+
+void writeLe32(uint8_t* p, uint32_t v) {
+    p[0] = static_cast<uint8_t>(v & 0xFFU);
+    p[1] = static_cast<uint8_t>((v >> 8U) & 0xFFU);
+    p[2] = static_cast<uint8_t>((v >> 16U) & 0xFFU);
+    p[3] = static_cast<uint8_t>((v >> 24U) & 0xFFU);
+}
+
+uint16_t readLe16(const uint8_t* p) {
+    return static_cast<uint16_t>(p[0]) | (static_cast<uint16_t>(p[1]) << 8U);
+}
+
+void testFirmwareSlicing() {
+    const auto prof = lookupApuProfile(0x1681, 0x02);
+    assert(prof.supported);
+    assert(prof.architecture == ApuArchitecture::Rdna2Gfx103);
+
+    RembrandtFirmwareBundle bundle {};
+    assert(sliceRembrandtFirmware(prof, bundle));
+    assert(bundle.valid());
+    assert(bundle.ce.size == 0x40380U);
+    assert(bundle.me.size == 0x40400U);
+    assert(bundle.pfp.size == 0x40400U);
+    assert(bundle.mec.size == 0x41680U);
+    assert(bundle.mecJt.size == 224U * 4U);
+    assert(bundle.rlc.ucode.size == 0x6200U);
+    assert(bundle.rlc.srlistCntl.size == 0x250U);
+    assert(bundle.rlc.srlistGpm.size == 0x600U);
+    assert(bundle.rlc.srlistSrm.size == 0x4880U);
+    assert(bundle.rlc.rlcIram.size == 0x10200U);
+    assert(bundle.rlc.rlcDram.size == 0x10200U);
+    assert(bundle.sdma.size == 0x8400U);
+    assert(bundle.toc.size == 0x600U);
+    assert(bundle.dmcub.size == 235792U);
+    assert(bundle.vcn.size == 0x8C550U);
+}
+
+void testVfctAndVbiosAugmentation() {
+    for (uint16_t devId : {uint16_t(0x1681), uint16_t(0x164D)}) {
+        // Minimal synthetic AtomBIOS ROM with PCIR header and MDT.
+        uint8_t rom[0x200] {};
+        rom[0] = 0x55U;
+        rom[1] = 0xAAU;
+        rom[2] = 0x01U;
+        writeLe16(rom + 0x18U, 0x80U); // PCIR offset
+        std::memcpy(rom + 0x80U, "PCIR", 4);
+        writeLe16(rom + 0x84U, 0x1002U);
+        writeLe16(rom + 0x86U, devId);
+        writeLe16(rom + 0x48U, 0x100U); // AtomBIOS ROM header offset
+        writeLe16(rom + 0x120U, 0x140U); // MDT offset
+
+        // Wrap in a synthetic ACPI VFCT table.
+        uint8_t vfct[0x34 + 0x18 + sizeof(rom)] {};
+        std::memcpy(vfct, "VFCT", 4);
+        writeLe32(vfct + 0x04U, static_cast<uint32_t>(sizeof(vfct)));
+        writeLe16(vfct + 0x34U + 0x04U, 0x1002U);
+        writeLe16(vfct + 0x34U + 0x06U, devId);
+        writeLe32(vfct + 0x34U + 0x14U, static_cast<uint32_t>(sizeof(rom)));
+        std::memcpy(vfct + 0x34U + 0x18U, rom, sizeof(rom));
+
+        const uint8_t* extracted = nullptr;
+        size_t extractedLen      = 0;
+        assert(extractVfctRom(vfct, sizeof(vfct), 0x1002U, devId, extracted, extractedLen));
+        assert(extractedLen == sizeof(rom));
+
+        // Verify LPDDR5, DDR5, and LPDDR4X widths all succeed without rejecting DDR5.
+        for (UmaMemoryType memType : {UmaMemoryType::Lpddr5, UmaMemoryType::Ddr5, UmaMemoryType::Lpddr4x}) {
+            const uint32_t width = resolveUmaMemoryWidth(memType, memType == UmaMemoryType::Ddr5 ? 2U : 4U);
+            assert(width == 128U);
+            uint8_t out[4096] {};
+            size_t outLen = 0;
+            assert(augmentRembrandtVbios(extracted, extractedLen, 2048U, width, out, sizeof(out), outLen));
+            assert((outLen % 512U) == 0U);
+            assert(out[2] == static_cast<uint8_t>(outLen / 512U));
+            assert(readLe16(out + 0x86U) == kSpoofNavi23DeviceId);
+
+            const uint16_t pspOff  = readLe16(out + 0x140U + 0x16U);
+            const uint16_t vramOff = readLe16(out + 0x140U + 0x3CU);
+            assert(pspOff >= sizeof(rom));
+            assert(std::memcmp(out + pspOff + 4U, "$PSP", 4) == 0);
+            assert(vramOff > pspOff);
+            assert(std::memcmp(out + vramOff + 0x10U, "RMB-UMA", 7) == 0);
+
+            uint8_t sum = 0U;
+            for (size_t i = 0; i < outLen; ++i) {
+                sum = static_cast<uint8_t>(sum + out[i]);
+            }
+            assert(sum == 0U);
+        }
+    }
+}
+
+void testCoreHelpers() {
+    assert(normalizeRembrandtPciRev(0x02U) == 0xC7U);
+    assert(normalizeRembrandtPciRev(0x03U) == 0xC7U);
+    assert(normalizeRembrandtPciRev(0x0BU) == 0xC7U);
+    assert(normalizeRembrandtPciRev(0xC8U) == 0xC7U);
+
+    assert(isAllowedSmu1301Msg(Smu1301Msg::GetSmuVersion));
+    assert(isAllowedSmu1301Msg(Smu1301Msg::DisallowGfxOff));
+    assert(isAllowedSmu1301Msg(Smu1301Msg::GfxDeviceDriverReset));
+    assert(isAllowedSmu1301Msg(Smu1301Msg::PowerUpVcn));
+    assert(!isAllowedSmu1301Msg(static_cast<Smu1301Msg>(0xFFU)));
+
+    assert(kGoldenGc1033Count == 18U);
+}
+
+} // namespace
+
+int main() {
+    testFirmwareSlicing();
+    testVfctAndVbiosAugmentation();
+    testCoreHelpers();
+    std::printf("All TurboAPU RDNA2 Core (Rembrandt M1a) tests passed.\n");
+    return 0;
+}

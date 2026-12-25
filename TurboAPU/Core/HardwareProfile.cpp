@@ -59,11 +59,11 @@ HardwareProfile lookupApuProfile(uint16_t deviceId, uint8_t pciRevision) {
             return {deviceId, ApuFamily::Barcelo, ApuArchitecture::VegaGfx9, DcnVersion::Dcn21, VcnVersion::Vcn22,
                     "Barcelo", true, true, 0xA1};
 
-        // Reserved RDNA 2 APUs (architecture extension point)
+        // RDNA 2 APUs: Rembrandt (660M / 680M) enabled in v0.8.0
         case 0x1681:
         case 0x164D:
             return {deviceId, ApuFamily::Rembrandt, ApuArchitecture::Rdna2Gfx103, DcnVersion::Dcn31, VcnVersion::Vcn31,
-                    "Rembrandt", false, false};
+                    "Rembrandt", true, false};
 
         case 0x1506:
             return {deviceId, ApuFamily::Mendocino, ApuArchitecture::Rdna2Gfx103, DcnVersion::Dcn31, VcnVersion::Vcn31,

@@ -476,6 +476,8 @@ FirmwareSet FirmwareStore::requiredFirmware(const HardwareProfile& profile) {
         case ApuFamily::Cezanne:
         case ApuFamily::Barcelo:
             return {"renoir_gpu_info.bin", "green_sardine_dmcub.bin"};
+        case ApuFamily::Rembrandt:
+            return {nullptr, "yellow_carp_dmcub.bin"};
         default:
             return {nullptr, nullptr};
     }
@@ -570,6 +572,23 @@ const char* FirmwareStore::firmwareNameForRole(const HardwareProfile& profile, F
                 case FirmwareRole::Toc: return nullptr;
             }
             break;
+        case ApuFamily::Rembrandt:
+            switch (role) {
+                case FirmwareRole::GpuInfo: return nullptr;
+                case FirmwareRole::Dmcu: return "yellow_carp_dmcub.bin";
+                case FirmwareRole::Ce: return "yellow_carp_ce.bin";
+                case FirmwareRole::Me: return "yellow_carp_me.bin";
+                case FirmwareRole::Mec: return "yellow_carp_mec.bin";
+                case FirmwareRole::Mec2: return "yellow_carp_mec2.bin";
+                case FirmwareRole::Pfp: return "yellow_carp_pfp.bin";
+                case FirmwareRole::Rlc: return "yellow_carp_rlc.bin";
+                case FirmwareRole::Sdma: return "yellow_carp_sdma.bin";
+                case FirmwareRole::Vcn: return "yellow_carp_vcn.bin";
+                case FirmwareRole::Asd: return nullptr;
+                case FirmwareRole::Ta: return nullptr;
+                case FirmwareRole::Toc: return "yellow_carp_toc.bin";
+            }
+            break;
         default:
             break;
     }
@@ -600,6 +619,7 @@ size_t FirmwareStore::preloadForProfile(const HardwareProfile& profile) {
         FirmwareRole::GpuInfo, FirmwareRole::Dmcu, FirmwareRole::Ce,   FirmwareRole::Me,
         FirmwareRole::Mec,     FirmwareRole::Mec2, FirmwareRole::Pfp,  FirmwareRole::Rlc,
         FirmwareRole::Sdma,    FirmwareRole::Vcn,  FirmwareRole::Asd,  FirmwareRole::Ta,
+        FirmwareRole::Toc,
     };
     size_t loaded = 0u;
     for (size_t i = 0; i < sizeof(kAllRoles) / sizeof(kAllRoles[0]); ++i) {

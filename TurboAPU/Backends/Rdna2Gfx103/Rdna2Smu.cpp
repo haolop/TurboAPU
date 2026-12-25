@@ -1,0 +1,73 @@
+//
+//  Rdna2Smu.cpp
+//  TurboAPU
+//
+//  Copyright (c) 2026 weachy.
+//  SPDX-License-Identifier: BSD-3-Clause
+//
+
+#include <Backends/Rdna2Gfx103/Rdna2Smu.hpp>
+
+#ifdef KERNEL
+#include <Headers/kern_util.hpp>
+#include <IOKit/IOLib.h>
+
+namespace TurboAPU::Rdna2Gfx103 {
+
+namespace {
+
+inline constexpr uint32_t kSmuRespOk     = 0x01U;
+inline constexpr uint32_t kMaxPollCycles = 5000U;
+
+bool waitForResponse(const PciDevice& pci, uint32_t& outResp) {
+    for (uint32_t i = 0; i < kMaxPollCycles; ++i) {
+        const uint32_t r = pci.readReg32(kSmuRespReg);
+        if (r == 0xFFFFFFFFU) {
+            return false;
+        }
+        if (r != 0U) {
+            outResp = r;
+            return true;
+        }
+        IODelay(100);
+    }
+    return false;
+}
+
+} // namespace
+
+bool Rdna2Smu::sendMessage(const PciDevice& pci, Smu1301Msg msg, uint32_t arg, uint32_t* respOut) {
+    if (!pci.isMmioReady() || !isAllowedSmu1301Msg(msg)) {
+        return false;
+    }
+    uint32_t prevResp = 0;
+    if (pci.readReg32(kSmuRespReg) == 0U && !waitForResponse(pci, prevResp)) {
+        SYSLOG("TurboAPU", "Rdna2Smu: mailbox busy before msg=0x%02X", static_cast<uint32_t>(msg));
+        return false;
+    }
+    pci.writeReg32(kSmuRespReg, 0U);
+    pci.writeReg32(kSmuArgReg, arg);
+    pci.writeReg32(kSmuMsgReg, static_cast<uint32_t>(msg));
+
+    uint32_t resp = 0;
+    if (!waitForResponse(pci, resp)) {
+        SYSLOG("TurboAPU", "Rdna2Smu: timeout waiting for msg=0x%02X", static_cast<uint32_t>(msg));
+        return false;
+    }
+    if (respOut != nullptr) {
+        *respOut = pci.readReg32(kSmuArgReg);
+    }
+    return resp == kSmuRespOk;
+}
+
+bool Rdna2Smu::disallowGfxOff(const PciDevice& pci) {
+    return sendMessage(pci, Smu1301Msg::DisallowGfxOff, 0U);
+}
+
+uint32_t Rdna2Smu::querySmuVersion(const PciDevice& pci) {
+    uint32_t ver = 0;
+    return sendMessage(pci, Smu1301Msg::GetSmuVersion, 0U, &ver) ? ver : 0U;
+}
+
+} // namespace TurboAPU::Rdna2Gfx103
+#endif

@@ -30,6 +30,11 @@
 		A10000010000000000000015 /* DisplayPatches.cpp in Sources */ = {isa = PBXBuildFile; fileRef = A1000002000000000000002F /* DisplayPatches.cpp */; };
 		A10000010000000000000016 /* plugin_start.cpp in Sources */ = {isa = PBXBuildFile; fileRef = A10000020000000000000030 /* plugin_start.cpp */; };
 		A10000010000000000000017 /* X5000Memory.cpp in Sources */ = {isa = PBXBuildFile; fileRef = A10000020000000000000031 /* X5000Memory.cpp */; };
+		A10000010000000000000050 /* Rdna2Firmware.cpp in Sources */ = {isa = PBXBuildFile; fileRef = A10000020000000000000051 /* Rdna2Firmware.cpp */; };
+		A10000010000000000000051 /* Rdna2Vbios.cpp in Sources */ = {isa = PBXBuildFile; fileRef = A10000020000000000000053 /* Rdna2Vbios.cpp */; };
+		A10000010000000000000052 /* Rdna2Smu.cpp in Sources */ = {isa = PBXBuildFile; fileRef = A10000020000000000000055 /* Rdna2Smu.cpp */; };
+		A10000010000000000000053 /* Rdna2Gfx.cpp in Sources */ = {isa = PBXBuildFile; fileRef = A10000020000000000000057 /* Rdna2Gfx.cpp */; };
+		A10000010000000000000054 /* Rdna2Gfx103Backend.cpp in Sources */ = {isa = PBXBuildFile; fileRef = A10000020000000000000059 /* Rdna2Gfx103Backend.cpp */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -85,6 +90,17 @@
 		A10000020000000000000032 /* X5000Memory.hpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.h; path = X5000Memory.hpp; sourceTree = "<group>"; };
 		A10000020000000000000033 /* X5000MemoryPolicy.hpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.h; path = X5000MemoryPolicy.hpp; sourceTree = "<group>"; };
 		A10000020000000000000034 /* GLResourceBudgetPatch.hpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.h; path = GLResourceBudgetPatch.hpp; sourceTree = "<group>"; };
+		A10000020000000000000050 /* Rdna2Regs.hpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.h; path = Rdna2Regs.hpp; sourceTree = "<group>"; };
+		A10000020000000000000051 /* Rdna2Firmware.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = Rdna2Firmware.cpp; sourceTree = "<group>"; };
+		A10000020000000000000052 /* Rdna2Firmware.hpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.h; path = Rdna2Firmware.hpp; sourceTree = "<group>"; };
+		A10000020000000000000053 /* Rdna2Vbios.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = Rdna2Vbios.cpp; sourceTree = "<group>"; };
+		A10000020000000000000054 /* Rdna2Vbios.hpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.h; path = Rdna2Vbios.hpp; sourceTree = "<group>"; };
+		A10000020000000000000055 /* Rdna2Smu.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = Rdna2Smu.cpp; sourceTree = "<group>"; };
+		A10000020000000000000056 /* Rdna2Smu.hpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.h; path = Rdna2Smu.hpp; sourceTree = "<group>"; };
+		A10000020000000000000057 /* Rdna2Gfx.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = Rdna2Gfx.cpp; sourceTree = "<group>"; };
+		A10000020000000000000058 /* Rdna2Gfx.hpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.h; path = Rdna2Gfx.hpp; sourceTree = "<group>"; };
+		A10000020000000000000059 /* Rdna2Gfx103Backend.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = Rdna2Gfx103Backend.cpp; sourceTree = "<group>"; };
+		A1000002000000000000005A /* Rdna2Gfx103Backend.hpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.h; path = Rdna2Gfx103Backend.hpp; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -142,8 +158,27 @@
 			children = (
 				A10000020000000000000002 /* IApuBackend.hpp */,
 				A10000040000000000000007 /* VegaGfx9 */,
+				A10000040000000000000009 /* Rdna2Gfx103 */,
 			);
 			path = Backends;
+			sourceTree = "<group>";
+		};
+		A10000040000000000000009 /* Rdna2Gfx103 */ = {
+			isa = PBXGroup;
+			children = (
+				A10000020000000000000050 /* Rdna2Regs.hpp */,
+				A10000020000000000000052 /* Rdna2Firmware.hpp */,
+				A10000020000000000000051 /* Rdna2Firmware.cpp */,
+				A10000020000000000000054 /* Rdna2Vbios.hpp */,
+				A10000020000000000000053 /* Rdna2Vbios.cpp */,
+				A10000020000000000000056 /* Rdna2Smu.hpp */,
+				A10000020000000000000055 /* Rdna2Smu.cpp */,
+				A10000020000000000000058 /* Rdna2Gfx.hpp */,
+				A10000020000000000000057 /* Rdna2Gfx.cpp */,
+				A1000002000000000000005A /* Rdna2Gfx103Backend.hpp */,
+				A10000020000000000000059 /* Rdna2Gfx103Backend.cpp */,
+			);
+			path = Rdna2Gfx103;
 			sourceTree = "<group>";
 		};
 		A10000040000000000000007 /* VegaGfx9 */ = {
@@ -284,6 +319,11 @@
 				A10000010000000000000015 /* DisplayPatches.cpp in Sources */,
 				A10000010000000000000016 /* plugin_start.cpp in Sources */,
 				A10000010000000000000017 /* X5000Memory.cpp in Sources */,
+				A10000010000000000000050 /* Rdna2Firmware.cpp in Sources */,
+				A10000010000000000000051 /* Rdna2Vbios.cpp in Sources */,
+				A10000010000000000000052 /* Rdna2Smu.cpp in Sources */,
+				A10000010000000000000053 /* Rdna2Gfx.cpp in Sources */,
+				A10000010000000000000054 /* Rdna2Gfx103Backend.cpp in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

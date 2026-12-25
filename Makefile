@@ -33,6 +33,8 @@ test: gen-patches
 	./build/Tests/test_memory_fallback
 	clang++ -std=c++17 -Wall -Wextra -Werror -ITurboAPU Tests/test_memory_policy.cpp -o build/Tests/test_memory_policy
 	./build/Tests/test_memory_policy
+	clang++ -std=c++17 -Wall -Wextra -Werror -ITurboAPU Tests/test_rdna2_core.cpp TurboAPU/Core/HardwareProfile.cpp TurboAPU/Firmware/FirmwareStore.cpp TurboAPU/Backends/Rdna2Gfx103/Rdna2Firmware.cpp TurboAPU/Backends/Rdna2Gfx103/Rdna2Vbios.cpp -o build/Tests/test_rdna2_core
+	./build/Tests/test_rdna2_core
 
 verify-kc:
 	python3 Tests/verify_kc_symbols.py
