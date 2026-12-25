@@ -6,6 +6,7 @@
 //  SPDX-License-Identifier: BSD-3-Clause
 //
 
+#include <Backends/Rdna2Gfx103/Rdna2Accel.hpp>
 #include <Backends/Rdna2Gfx103/Rdna2Gfx.hpp>
 #include <Backends/Rdna2Gfx103/Rdna2Gfx103Backend.hpp>
 #include <Backends/Rdna2Gfx103/Rdna2Smu.hpp>
@@ -70,6 +71,13 @@ void Rdna2Gfx103Backend::processKext(KernelPatcher& patcher, size_t id, mach_vm_
     }
     if (id == Controller::kextLoadIndex(KextSlot::X6000HWLibs)) {
         Rdna2Firmware::processHwLibs(patcher, id, slide, size, fwBundle);
+        Rdna2Smu::processHwLibs(patcher, id, slide, size, *pciDev);
+        Rdna2Gfx::processHwLibs(patcher, id, slide, size, *pciDev);
+        Rdna2Accel::markHwLibsReady();
+    } else if (id == Controller::kextLoadIndex(KextSlot::X6000)) {
+        Rdna2Accel::processX6000(patcher, id, slide, size, *pciDev);
+    } else if (id == Controller::kextLoadIndex(KextSlot::X6000FB)) {
+        Rdna2Accel::processX6000Fb(patcher, id, slide, size, *pciDev);
     } else if (id == Controller::kextLoadIndex(KextSlot::AGDP)) {
         Subsystems::Display::AgdpPolicy::processKext(patcher, Controller::kextInfo(KextSlot::AGDP));
     } else if (id == Controller::kextLoadIndex(KextSlot::Apfs)) {

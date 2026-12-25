@@ -13,6 +13,7 @@
 
 #ifdef KERNEL
 #include <Core/PciDevice.hpp>
+#include <Headers/kern_patcher.hpp>
 #endif
 
 namespace TurboAPU::Rdna2Gfx103 {
@@ -38,6 +39,8 @@ public:
     static bool sendMessage(const PciDevice& pci, Smu1301Msg msg, uint32_t arg, uint32_t* respOut = nullptr);
     static bool disallowGfxOff(const PciDevice& pci);
     static uint32_t querySmuVersion(const PciDevice& pci);
+    static void processHwLibs(KernelPatcher& patcher, size_t id, mach_vm_address_t slide, size_t size,
+                              const PciDevice& pci);
 };
 #endif
 

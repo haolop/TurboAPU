@@ -6,6 +6,7 @@
 //  SPDX-License-Identifier: BSD-3-Clause
 //
 
+#include <Backends/Rdna2Gfx103/Rdna2Accel.hpp>
 #include <Backends/Rdna2Gfx103/Rdna2Firmware.hpp>
 #include <Backends/Rdna2Gfx103/Rdna2Regs.hpp>
 #include <Backends/Rdna2Gfx103/Rdna2Smu.hpp>
@@ -130,6 +131,31 @@ void testCoreHelpers() {
     assert(!isAllowedSmu1301Msg(static_cast<Smu1301Msg>(0xFFU)));
 
     assert(kGoldenGc1033Count == 18U);
+
+    // M1b pure helper checks
+    assert(adjustUmaVramAddress(0x8001000000ULL, 0x8000000000ULL, 0x20000000ULL, 0x100000000ULL) == 0x101000000ULL);
+    assert(adjustUmaVramAddress(0x7000000000ULL, 0x8000000000ULL, 0x20000000ULL, 0x100000000ULL) == 0x7000000000ULL);
+    assert(adjustUmaVramAddress(0x8020000000ULL, 0x8000000000ULL, 0x20000000ULL, 0x100000000ULL) == 0x8020000000ULL);
+    assert(adjustUmaVramAddress(0x8000000000ULL, 0x8000000000ULL, 0ULL, 0x100000000ULL) == 0x8000000000ULL);
+
+    assert(clampMinFbStubCount(0U) == 2U);
+    assert(clampMinFbStubCount(1U) == 2U);
+    assert(clampMinFbStubCount(2U) == 2U);
+    assert(clampMinFbStubCount(4U) == 4U);
+
+    assert(clampSdmaRingType(2U, 0U) == 0U);
+    assert(clampSdmaRingType(2U, 1U) == 0U);
+    assert(clampSdmaRingType(0U, 1U) == 1U);
+
+    assert(shouldSkipPspFwType(30U));
+    assert(shouldSkipPspFwType(31U));
+    assert(shouldSkipPspFwType(32U));
+    assert(!shouldSkipPspFwType(29U));
+    assert(!shouldSkipPspFwType(33U));
+
+    assert(remapGcHwVersion(0x000A0303U) == 0x000A0304U);
+    assert(remapGcHwVersion(0x000A0304U) == 0x000A0304U);
+    assert(remapGcHwVersion(0x000A0300U) == 0x000A0300U);
 }
 
 } // namespace
@@ -138,6 +164,6 @@ int main() {
     testFirmwareSlicing();
     testVfctAndVbiosAugmentation();
     testCoreHelpers();
-    std::printf("All TurboAPU RDNA2 Core (Rembrandt M1a) tests passed.\n");
+    std::printf("All TurboAPU RDNA2 Core (Rembrandt M1a+M1b) tests passed.\n");
     return 0;
 }

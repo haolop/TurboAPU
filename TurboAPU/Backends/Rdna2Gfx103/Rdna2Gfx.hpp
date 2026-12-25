@@ -10,6 +10,7 @@
 
 #ifdef KERNEL
 #include <Core/PciDevice.hpp>
+#include <Headers/kern_patcher.hpp>
 
 namespace TurboAPU::Rdna2Gfx103 {
 
@@ -18,6 +19,8 @@ public:
     static void applyGoldenSettings(const PciDevice& pci);
     static void mirrorShaderArrayConfig(const PciDevice& pci);
     static void syncSdmaAddrConfig(const PciDevice& pci);
+    static void processHwLibs(KernelPatcher& patcher, size_t id, mach_vm_address_t slide, size_t size,
+                              const PciDevice& pci);
 };
 
 } // namespace TurboAPU::Rdna2Gfx103

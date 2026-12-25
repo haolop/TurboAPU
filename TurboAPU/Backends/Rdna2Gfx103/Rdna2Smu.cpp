@@ -9,6 +9,7 @@
 #include <Backends/Rdna2Gfx103/Rdna2Smu.hpp>
 
 #ifdef KERNEL
+#include <Core/PatchUtils.hpp>
 #include <Headers/kern_util.hpp>
 #include <IOKit/IOLib.h>
 
@@ -18,6 +19,39 @@ namespace {
 
 inline constexpr uint32_t kSmuRespOk     = 0x01U;
 inline constexpr uint32_t kMaxPollCycles = 5000U;
+
+const PciDevice* gSmuPci {nullptr};
+mach_vm_address_t gOrgSmuSwInit {0};
+mach_vm_address_t gOrgSmuHwInit {0};
+mach_vm_address_t gOrgSmuHwExit {0};
+mach_vm_address_t gOrgSmuSwExit {0};
+mach_vm_address_t gOrgApplyClocksAdjust {0};
+mach_vm_address_t gOrgPemExecuteEventChain {0};
+
+uint32_t wrapSmuReturnZero(void* ctx) {
+    (void)ctx;
+    return 0U;
+}
+
+uint32_t wrapSmuHwInit(void* ctx) {
+    (void)ctx;
+    if (gSmuPci != nullptr) {
+        Rdna2Smu::disallowGfxOff(*gSmuPci);
+    }
+    return 0U;
+}
+
+uint32_t wrapApplyClocksAdjustReturnOne(void* ctx) {
+    (void)ctx;
+    return 1U;
+}
+
+uint32_t wrapPemExecuteEventChain(void* a, void* b, void* c) {
+    (void)a;
+    (void)b;
+    (void)c;
+    return 0U;
+}
 
 bool waitForResponse(const PciDevice& pci, uint32_t& outResp) {
     for (uint32_t i = 0; i < kMaxPollCycles; ++i) {
@@ -67,6 +101,44 @@ bool Rdna2Smu::disallowGfxOff(const PciDevice& pci) {
 uint32_t Rdna2Smu::querySmuVersion(const PciDevice& pci) {
     uint32_t ver = 0;
     return sendMessage(pci, Smu1301Msg::GetSmuVersion, 0U, &ver) ? ver : 0U;
+}
+
+void Rdna2Smu::processHwLibs(KernelPatcher& patcher, size_t id, mach_vm_address_t slide, size_t size,
+                             const PciDevice& pci) {
+    gSmuPci = &pci;
+
+    size_t routed = 0;
+    if (PatchUtils::routeSymbolSafe(patcher, id, "_smu_sw_init",
+                                    reinterpret_cast<mach_vm_address_t>(wrapSmuReturnZero), gOrgSmuSwInit, slide,
+                                    size, true)) {
+        ++routed;
+    }
+    if (PatchUtils::routeSymbolSafe(patcher, id, "_smu_hw_init",
+                                    reinterpret_cast<mach_vm_address_t>(wrapSmuHwInit), gOrgSmuHwInit, slide, size,
+                                    true)) {
+        ++routed;
+    }
+    if (PatchUtils::routeSymbolSafe(patcher, id, "_smu_hw_exit",
+                                    reinterpret_cast<mach_vm_address_t>(wrapSmuReturnZero), gOrgSmuHwExit, slide,
+                                    size, true)) {
+        ++routed;
+    }
+    if (PatchUtils::routeSymbolSafe(patcher, id, "_smu_sw_exit",
+                                    reinterpret_cast<mach_vm_address_t>(wrapSmuReturnZero), gOrgSmuSwExit, slide,
+                                    size, true)) {
+        ++routed;
+    }
+    if (PatchUtils::routeSymbolSafe(patcher, id, "_Phw_CommonDynamicState_ApplyClocksAdjustRules",
+                                    reinterpret_cast<mach_vm_address_t>(wrapApplyClocksAdjustReturnOne),
+                                    gOrgApplyClocksAdjust, slide, size, true)) {
+        ++routed;
+    }
+    if (PatchUtils::routeSymbolSafe(patcher, id, "_PEM_ExcuteEventChain",
+                                    reinterpret_cast<mach_vm_address_t>(wrapPemExecuteEventChain),
+                                    gOrgPemExecuteEventChain, slide, size, true)) {
+        ++routed;
+    }
+    SYSLOG("TurboAPU", "Rdna2Smu: routed %zu/6 HWLibs hooks", routed);
 }
 
 } // namespace TurboAPU::Rdna2Gfx103

@@ -10,9 +10,44 @@
 #include <Backends/Rdna2Gfx103/Rdna2Regs.hpp>
 
 #ifdef KERNEL
+#include <Core/PatchUtils.hpp>
 #include <Headers/kern_util.hpp>
 
 namespace TurboAPU::Rdna2Gfx103 {
+
+namespace {
+
+const PciDevice* gGfxPci {nullptr};
+mach_vm_address_t gOrgExecuteGolden {0};
+mach_vm_address_t gOrgGc1031InitRegs {0};
+
+void reapplyGfxState() {
+    if (gGfxPci != nullptr) {
+        Rdna2Gfx::applyGoldenSettings(*gGfxPci);
+        Rdna2Gfx::mirrorShaderArrayConfig(*gGfxPci);
+        Rdna2Gfx::syncSdmaAddrConfig(*gGfxPci);
+    }
+}
+
+uint32_t wrapExecuteGolden(void* a, void* b, void* c) {
+    uint32_t ret = 0U;
+    if (gOrgExecuteGolden != 0) {
+        ret = reinterpret_cast<uint32_t (*)(void*, void*, void*)>(gOrgExecuteGolden)(a, b, c);
+    }
+    reapplyGfxState();
+    return ret;
+}
+
+uint32_t wrapGc1031InitRegs(void* ctx) {
+    uint32_t ret = 0U;
+    if (gOrgGc1031InitRegs != 0) {
+        ret = reinterpret_cast<uint32_t (*)(void*)>(gOrgGc1031InitRegs)(ctx);
+    }
+    reapplyGfxState();
+    return ret;
+}
+
+} // namespace
 
 void Rdna2Gfx::applyGoldenSettings(const PciDevice& pci) {
     if (!pci.isMmioReady()) {
@@ -53,6 +88,24 @@ void Rdna2Gfx::syncSdmaAddrConfig(const PciDevice& pci) {
         pci.writeReg32(kGcBase0 + kSdma0GbAddrConfigRead, gb);
         DBGLOG("TurboAPU", "Rdna2Gfx: synced SDMA0 GB_ADDR_CONFIG=0x%08X", gb);
     }
+}
+
+void Rdna2Gfx::processHwLibs(KernelPatcher& patcher, size_t id, mach_vm_address_t slide, size_t size,
+                             const PciDevice& pci) {
+    gGfxPci = &pci;
+
+    size_t routed = 0;
+    if (PatchUtils::routeSymbolSafe(patcher, id, "_execute_register_golden_settings",
+                                    reinterpret_cast<mach_vm_address_t>(wrapExecuteGolden), gOrgExecuteGolden, slide,
+                                    size, true)) {
+        ++routed;
+    }
+    if (PatchUtils::routeSymbolSafe(patcher, id, "_gc_10_3_1_initialize_registers",
+                                    reinterpret_cast<mach_vm_address_t>(wrapGc1031InitRegs), gOrgGc1031InitRegs,
+                                    slide, size, true)) {
+        ++routed;
+    }
+    SYSLOG("TurboAPU", "Rdna2Gfx: routed %zu/2 HWLibs hooks", routed);
 }
 
 } // namespace TurboAPU::Rdna2Gfx103

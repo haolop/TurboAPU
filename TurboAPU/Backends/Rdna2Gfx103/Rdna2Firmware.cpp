@@ -10,6 +10,7 @@
 #include <Firmware/FirmwareStore.hpp>
 
 #ifdef KERNEL
+#include <Core/PatchUtils.hpp>
 #include <Headers/kern_mach.hpp>
 #include <Headers/kern_util.hpp>
 #include <string.h>
@@ -170,6 +171,90 @@ bool sliceRembrandtFirmware(const HardwareProfile& profile, RembrandtFirmwareBun
 #ifdef KERNEL
 namespace {
 
+size_t gTocSize {0};
+mach_vm_address_t gOrgGcGetHwVersion {0};
+mach_vm_address_t gOrgPspAsicTypeInit {0};
+mach_vm_address_t gOrgPspNpFwCapCheck {0};
+mach_vm_address_t gOrgPspTmrInit {0};
+mach_vm_address_t gOrgPcieIpSwInit {0};
+mach_vm_address_t gOrgVmGetUmaOffset {0};
+mach_vm_address_t gOrgDmcubGetFwConst {0};
+
+uint32_t wrapGcGetHwVersion(const uint32_t* ver) {
+    uint32_t ret = 0U;
+    if (gOrgGcGetHwVersion != 0) {
+        ret = reinterpret_cast<uint32_t (*)(const uint32_t*)>(gOrgGcGetHwVersion)(ver);
+    }
+    return remapGcHwVersion(ret);
+}
+
+uint32_t wrapPspAsicTypeInit(void* psp, uint32_t* ipInfo) {
+    uint32_t saved[3] {};
+    bool patched = false;
+    if (ipInfo != nullptr && ipInfo[2] == 13U) {
+        saved[0]  = ipInfo[2];
+        saved[1]  = ipInfo[3];
+        saved[2]  = ipInfo[4];
+        ipInfo[2] = 11U;
+        ipInfo[3] = 0U;
+        ipInfo[4] = 11U;
+        patched   = true;
+    }
+    uint32_t ret = 0U;
+    if (gOrgPspAsicTypeInit != 0) {
+        ret = reinterpret_cast<uint32_t (*)(void*, uint32_t*)>(gOrgPspAsicTypeInit)(psp, ipInfo);
+    }
+    if (patched) {
+        ipInfo[2] = saved[0];
+        ipInfo[3] = saved[1];
+        ipInfo[4] = saved[2];
+    }
+    return ret;
+}
+
+bool wrapPspNpFwCapCheck(void* psp, uint32_t fwType) {
+    if (shouldSkipPspFwType(fwType)) {
+        return false;
+    }
+    if (gOrgPspNpFwCapCheck != 0) {
+        return reinterpret_cast<bool (*)(void*, uint32_t)>(gOrgPspNpFwCapCheck)(psp, fwType);
+    }
+    return false;
+}
+
+uint32_t wrapPspTmrInit(void* psp) {
+    uint32_t ret = 0U;
+    if (gOrgPspTmrInit != 0) {
+        ret = reinterpret_cast<uint32_t (*)(void*)>(gOrgPspTmrInit)(psp);
+    }
+    SYSLOG("TurboAPU", "Rdna2Firmware: psp_tmr_init ret=0x%X (tocSize=%zu)", ret, gTocSize);
+    return ret;
+}
+
+uint32_t wrapPcieIpSwInit(void* ctx) {
+    (void)ctx;
+    return 0U;
+}
+
+uint64_t wrapVmGetUmaPhysicalFbOffset(void* vm) {
+    if (vm != nullptr) {
+        *(reinterpret_cast<uint8_t*>(vm) + 0x0CU) |= 0x08U;
+    }
+    if (gOrgVmGetUmaOffset != 0) {
+        return reinterpret_cast<uint64_t (*)(void*)>(gOrgVmGetUmaOffset)(vm);
+    }
+    return 0U;
+}
+
+bool wrapDmcubGetFwConstraint(void* a, void* b) {
+    bool ret = true;
+    if (gOrgDmcubGetFwConst != 0) {
+        ret = reinterpret_cast<bool (*)(void*, void*)>(gOrgDmcubGetFwConst)(a, b);
+    }
+    DBGLOG("TurboAPU", "Rdna2Firmware: dmcub_dcn31_get_fw_constrant ret=%d", ret ? 1 : 0);
+    return ret;
+}
+
 bool patchFwDescriptor(KernelPatcher& patcher, size_t id, const char* symbol, const FirmwareSlice& slice,
                        mach_vm_address_t slide, size_t size) {
     if (!slice.valid()) {
@@ -200,6 +285,7 @@ void Rdna2Firmware::processHwLibs(KernelPatcher& patcher, size_t id, mach_vm_add
         SYSLOG("TurboAPU", "Rdna2Firmware: incomplete yellow_carp firmware bundle, skipping HWLibs routing");
         return;
     }
+    gTocSize = fw.toc.size;
 
     struct DescriptorEntry {
         const char* symbol;
@@ -226,11 +312,48 @@ void Rdna2Firmware::processHwLibs(KernelPatcher& patcher, size_t id, mach_vm_add
         }
     }
 
-    if (patched == 0) {
-        SYSLOG("TurboAPU", "Rdna2Firmware: _gc_10_3_4_* symbols not present (stripped HWLibs on macOS 13-14?)");
+    size_t routed = 0;
+    if (PatchUtils::routeSymbolSafe(patcher, id, "_gc_get_hw_version",
+                                    reinterpret_cast<mach_vm_address_t>(wrapGcGetHwVersion), gOrgGcGetHwVersion,
+                                    slide, size, true)) {
+        ++routed;
+    }
+    if (PatchUtils::routeSymbolSafe(patcher, id, "_psp_asic_type_init",
+                                    reinterpret_cast<mach_vm_address_t>(wrapPspAsicTypeInit), gOrgPspAsicTypeInit,
+                                    slide, size, true)) {
+        ++routed;
+    }
+    if (PatchUtils::routeSymbolSafe(patcher, id, "_psp_np_fw_load_capability_check",
+                                    reinterpret_cast<mach_vm_address_t>(wrapPspNpFwCapCheck), gOrgPspNpFwCapCheck,
+                                    slide, size, true)) {
+        ++routed;
+    }
+    if (PatchUtils::routeSymbolSafe(patcher, id, "_psp_tmr_init",
+                                    reinterpret_cast<mach_vm_address_t>(wrapPspTmrInit), gOrgPspTmrInit, slide, size,
+                                    true)) {
+        ++routed;
+    }
+    if (PatchUtils::routeSymbolSafe(patcher, id, "_pcie_ip_sw_init",
+                                    reinterpret_cast<mach_vm_address_t>(wrapPcieIpSwInit), gOrgPcieIpSwInit, slide,
+                                    size, true)) {
+        ++routed;
+    }
+    if (PatchUtils::routeSymbolSafe(patcher, id, "_vm_10_1_get_uma_physical_fb_offset",
+                                    reinterpret_cast<mach_vm_address_t>(wrapVmGetUmaPhysicalFbOffset),
+                                    gOrgVmGetUmaOffset, slide, size, true)) {
+        ++routed;
+    }
+    if (PatchUtils::routeSymbolSafe(patcher, id, "_dmcub_dcn31_get_fw_constrant",
+                                    reinterpret_cast<mach_vm_address_t>(wrapDmcubGetFwConstraint),
+                                    gOrgDmcubGetFwConst, slide, size, true)) {
+        ++routed;
+    }
+
+    if (patched == 0 && routed == 0) {
+        SYSLOG("TurboAPU", "Rdna2Firmware: HWLibs symbols not present (stripped HWLibs on macOS 13-14?)");
     } else {
-        SYSLOG("TurboAPU", "Rdna2Firmware: patched %zu/%zu _gc_10_3_4_* FW descriptors", patched,
-               sizeof(entries) / sizeof(entries[0]));
+        SYSLOG("TurboAPU", "Rdna2Firmware: patched %zu/%zu _gc_10_3_4_* descriptors, routed %zu/7 HWLibs hooks",
+               patched, sizeof(entries) / sizeof(entries[0]), routed);
     }
 }
 #endif

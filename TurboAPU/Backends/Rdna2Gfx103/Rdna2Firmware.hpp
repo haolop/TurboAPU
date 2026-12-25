@@ -57,6 +57,14 @@ struct RembrandtFirmwareBundle {
     }
 };
 
+constexpr bool shouldSkipPspFwType(uint32_t fwType) {
+    return fwType == 30U || fwType == 31U || fwType == 32U;
+}
+
+constexpr uint32_t remapGcHwVersion(uint32_t ver) {
+    return (ver == 0x000A0303U) ? 0x000A0304U : ver;
+}
+
 FirmwareSlice sliceCommonFirmware(const uint8_t* blob, size_t blobSize);
 bool sliceGfxFirmware(const uint8_t* blob, size_t blobSize, FirmwareSlice& outUcode, FirmwareSlice& outJt);
 bool sliceRlcV22Firmware(const uint8_t* blob, size_t blobSize, RlcSlices& out);

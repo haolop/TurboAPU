@@ -4,6 +4,11 @@ All notable changes to `TurboAPU` are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.8.0] - Unreleased
+
+### Added
+- Initial Rembrandt (`1002:1681`, `1002:164d` — Radeon 660M / 680M) RDNA 2 / GFX10.3 backend (`Rdna2Gfx103Backend`, `Rdna2Firmware`, `Rdna2Vbios`, `Rdna2Smu`, `Rdna2Gfx`, `Rdna2Accel`) with `yellow_carp` firmware slicing, VFCT/`$PSP`/`vram_info` v2.6 synthesis, SMU 13.0.1 mailbox `DisallowGfxOff`, GC 10.3.3 golden registers, `AMDRadeonX6000` / `AMDRadeonX6000Framebuffer` / `AMDRadeonX6000HWLibs` hooks, `alloclow` UMA fallback, and `-tanordna2` / `-tahybrid` boot arguments. HWLibs symbols degrade gracefully on macOS 13–14 where they are stripped.
+
 ## [0.7.5] - Unreleased
 
 ### Fixed
