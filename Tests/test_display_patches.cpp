@@ -482,14 +482,42 @@ int main() {
         assert(page15[0x107] == 0x8E && page15[0x204] == 0x0D);
     }
 
-    // 8. Multi-architecture reset safety & 4KB cross-page matching / eviction reapply / APFS restore
+    // 8. Multi-architecture reset (GFX10.3 pipeBankXor=0) & 4KB cross-page matching / eviction reapply / APFS restore
     {
-        DisplayPatches rdna2Patches;
         Config cfg {};
-        rdna2Patches.resetForArchitecture(ApuArchitecture::Rdna2Gfx103, computeUserPatchFlags(cfg), 24u);
-        assert(!rdna2Patches.hasEnabledTarget(PatchTargetKind::SharedCache));
-        assert(!rdna2Patches.hasEnabledTarget(PatchTargetKind::GlDriver));
-        assert(rdna2Patches.allCompleted());
+        const auto flags = computeUserPatchFlags(cfg);
+
+        // macOS 13 (Darwin 22) HwlComputePipeBankXor variant
+        DisplayPatches rdna2Patches13;
+        PagePatchCache rdna2Cache13;
+        rdna2Cache13.clear();
+        rdna2Patches13.resetForArchitecture(ApuArchitecture::Rdna2Gfx103, flags, 22u);
+        assert(rdna2Patches13.hasEnabledTarget(PatchTargetKind::SharedCache));
+        assert(!rdna2Patches13.hasEnabledTarget(PatchTargetKind::GlDriver));
+        static const uint8_t kXor13[] = {0x48, 0x8B, 0x04, 0xC7, 0x8B, 0x76, 0x04, 0x83, 0xE6, 0x07, 0x44, 0x8B, 0x04,
+                                         0xB0, 0x41, 0xD3, 0xE0, 0x44, 0x89, 0x42, 0x04, 0x31, 0xC0, 0x5D, 0xC3};
+        uint8_t page13[4096] {};
+        std::memcpy(page13 + 0x200, kXor13, sizeof(kXor13));
+        assert(rdna2Patches13.scanAndPatchPage(PatchTargetKind::SharedCache, 0xD13, page13, sizeof(page13),
+                                               rdna2Cache13) == 1);
+        static const uint8_t kXor13Patch[] = {0x45, 0x31, 0xC0, 0x90, 0x90, 0x90, 0x90};
+        assert(std::memcmp(page13 + 0x200 + 10, kXor13Patch, sizeof(kXor13Patch)) == 0);
+
+        // macOS 14-26 (Darwin 23+) HwlComputePipeBankXor variant
+        DisplayPatches rdna2Patches24;
+        PagePatchCache rdna2Cache24;
+        rdna2Cache24.clear();
+        rdna2Patches24.resetForArchitecture(ApuArchitecture::Rdna2Gfx103, flags, 24u);
+        assert(rdna2Patches24.hasEnabledTarget(PatchTargetKind::SharedCache));
+        assert(!rdna2Patches24.hasEnabledTarget(PatchTargetKind::GlDriver));
+        static const uint8_t kXor14[] = {0x01, 0xF8, 0x8B, 0x76, 0x04, 0x83, 0xE6, 0x07, 0x8B, 0x04, 0xB0, 0x80,
+                                         0xC1, 0x02, 0xD3, 0xE0, 0x89, 0x42, 0x04, 0x31, 0xC0, 0x5D, 0xC3};
+        uint8_t page24[4096] {};
+        std::memcpy(page24 + 0x300, kXor14, sizeof(kXor14));
+        assert(rdna2Patches24.scanAndPatchPage(PatchTargetKind::SharedCache, 0xD24, page24, sizeof(page24),
+                                               rdna2Cache24) == 1);
+        static const uint8_t kXor14Patch[] = {0x31, 0xC0, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90};
+        assert(std::memcmp(page24 + 0x300 + 8, kXor14Patch, sizeof(kXor14Patch)) == 0);
 
         // Case A: pattern straddles 4096 boundary; patch bytes lie on page 1.
         static const uint8_t kCrossPat[] = {0xDE, 0xAD, 0xBE, 0xEF, 0x11, 0x22, 0x33, 0x44};

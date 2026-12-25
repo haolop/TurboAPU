@@ -17,6 +17,7 @@ OUT_DIR = ROOT / "TurboAPU" / "Subsystems" / "UserSpace"
 # (arch, json_name, header_name, array_name, sha_name, optional)
 ARCH_TARGETS = [
     ("gfx9", "user_patches_gfx9.json", "UserPatchesGfx9.generated.hpp", "kGfx9PatchRules", "kGfx9SpecsSha256", False),
+    ("gfx103", "user_patches_gfx103.json", "UserPatchesGfx103.generated.hpp", "kGfx103PatchRules", "kGfx103SpecsSha256", False),
 ]
 
 GROUP_MAP = {

@@ -1,0 +1,85 @@
+{
+  "arch": "gfx103",
+  "schema_version": 1,
+  "rules": [
+    {
+      "id": "gfx103-addrlib-pipebankxor-zero",
+      "group": "any_user",
+      "target": "shared_cache",
+      "max_hits": 5,
+      "core_min_hits": 3,
+      "source": {
+        "binaries": [
+          "AMDRadeonX6000MTLDriver",
+          "AMDRadeonX5000MTLDriver",
+          "AMDMTLBronzeDriver",
+          "AMDRadeonVADriver",
+          "AMDRadeonVADriver2"
+        ],
+        "symbol": "Addr::V2::Gfx10Lib::HwlComputePipeBankXor",
+        "verified_offsets": {
+          "13.6.2": {
+            "X6000MTL": "0x1a05a3",
+            "MTL": "0x194333",
+            "BRONZEMTL": "0x1551b3",
+            "VA1": "0x8c4d3",
+            "VA2": "0x8c4d3"
+          },
+          "14.6.0": {
+            "X6000MTL": "0x1ac521",
+            "MTL": "0x187491",
+            "BRONZEMTL": "0x14a0e1",
+            "VA1": "0x848c1",
+            "VA2": "0x848c1"
+          },
+          "15.8.3": {
+            "X6000MTL": "0x1a43b1",
+            "MTL": "0x181941",
+            "BRONZEMTL": "0x1481a1",
+            "VA1": "0x82b41",
+            "VA2": "0x82b41"
+          },
+          "26.7.1": {
+            "X6000MTL": "0x188ee1",
+            "MTL": "0x183591",
+            "BRONZEMTL": "0x14de01",
+            "VA1": "0x81f71",
+            "VA2": "0x81fb1"
+          },
+          "26.7.4": {
+            "X6000MTL": "0x188ee1",
+            "MTL": "0x183591",
+            "BRONZEMTL": "0x14de01",
+            "VA1": "0x81f71",
+            "VA2": "0x81fb1"
+          }
+        }
+      },
+      "variants": [
+        {
+          "darwin_min": 22,
+          "darwin_max": 22,
+          "pattern": "488B04C78B760483E607448B04B041D3E04489420431C05DC3",
+          "mask": "FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF",
+          "anchor_offset": 10,
+          "patch_offset": 10,
+          "patch": "4531C090909090"
+        },
+        {
+          "darwin_min": 23,
+          "darwin_max": 99,
+          "pattern": "01F88B760483E6078B04B080C102D3E089420431C05DC3",
+          "mask": "FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF",
+          "anchor_offset": 8,
+          "patch_offset": 8,
+          "patch": "31C0909090909090"
+        }
+      ],
+      "verify": {
+        "images": ["X6000MTL", "MTL", "BRONZEMTL", "VA1", "VA2"],
+        "hits_per_image": 1,
+        "check_page_coverage": true
+      }
+    }
+  ]
+}

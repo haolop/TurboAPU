@@ -39,6 +39,7 @@ verify-kc:
 
 verify-dyld:
 	python3 Tests/verify_dyld_signatures.py
+	python3 Tests/verify_dyld_signatures.py --spec Specs/user_patches_gfx103.json
 
 audit:
 	python3 Tests/gen_patches.py --check

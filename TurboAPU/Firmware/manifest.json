@@ -349,6 +349,66 @@
       "remote_path": "amdgpu/green_sardine_vcn.bin",
       "local_name": "green_sardine_vcn.bin",
       "sha256": "5b32a9f1ee1176babe56910fa1fa52df938b60665febbeab1ce0ee38cb4d5c98"
+    },
+    {
+      "family": "yellow_carp",
+      "remote_path": "amdgpu/yellow_carp_ce.bin",
+      "local_name": "yellow_carp_ce.bin",
+      "sha256": "bd1fd7a357d7c9aa489469166435aa2d3e2ee1b324d4be35e9a648c794281674"
+    },
+    {
+      "family": "yellow_carp",
+      "remote_path": "amdgpu/yellow_carp_dmcub.bin",
+      "local_name": "yellow_carp_dmcub.bin",
+      "sha256": "8d546bbbdcec355625dfb4bb4baef78841793c9c0209be42df5305855094f4eb"
+    },
+    {
+      "family": "yellow_carp",
+      "remote_path": "amdgpu/yellow_carp_me.bin",
+      "local_name": "yellow_carp_me.bin",
+      "sha256": "e2eeb8958a08231813943dabffd0e18ab65e7c0338a36155b9e6584ce55df31f"
+    },
+    {
+      "family": "yellow_carp",
+      "remote_path": "amdgpu/yellow_carp_mec.bin",
+      "local_name": "yellow_carp_mec.bin",
+      "sha256": "9020014a34a9357b28058f4ecdf1f0d3ffbcac7265df04c544722ed5f7447e9b"
+    },
+    {
+      "family": "yellow_carp",
+      "remote_path": "amdgpu/yellow_carp_mec2.bin",
+      "local_name": "yellow_carp_mec2.bin",
+      "sha256": "9020014a34a9357b28058f4ecdf1f0d3ffbcac7265df04c544722ed5f7447e9b"
+    },
+    {
+      "family": "yellow_carp",
+      "remote_path": "amdgpu/yellow_carp_pfp.bin",
+      "local_name": "yellow_carp_pfp.bin",
+      "sha256": "b817f15a37ae080d5037a159732d60be24dda0bed74b6a3ba609d7c38f4d29a7"
+    },
+    {
+      "family": "yellow_carp",
+      "remote_path": "amdgpu/yellow_carp_rlc.bin",
+      "local_name": "yellow_carp_rlc.bin",
+      "sha256": "bf41c78ecf4f3444ee14c917358485e55bfc5c496779821f1cad643b25a3da7f"
+    },
+    {
+      "family": "yellow_carp",
+      "remote_path": "amdgpu/yellow_carp_sdma.bin",
+      "local_name": "yellow_carp_sdma.bin",
+      "sha256": "be8cdc90616c6aa1e92cf1307e18515958a5c6b80552e20fa4452e2e61c18fd4"
+    },
+    {
+      "family": "yellow_carp",
+      "remote_path": "amdgpu/yellow_carp_toc.bin",
+      "local_name": "yellow_carp_toc.bin",
+      "sha256": "9fc8da2f6106bf657222ca4bcca687e66e657e5710278c694d9d0e862221758d"
+    },
+    {
+      "family": "yellow_carp",
+      "remote_path": "amdgpu/yellow_carp_vcn.bin",
+      "local_name": "yellow_carp_vcn.bin",
+      "sha256": "31176d1a359aad08d462895eb02184b5d36c8d7570afc380ec889a9c7ffe8cb4"
     }
   ]
 }

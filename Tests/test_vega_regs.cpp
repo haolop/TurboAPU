@@ -49,10 +49,16 @@ int main() {
         auto cezanneFw = FirmwareStore::requiredFirmware(lookupApuProfile(0x1638, 0x00));
         assert(std::strcmp(cezanneFw.dmcuName, "green_sardine_dmcub.bin") == 0);
 
-        assert(FirmwareStore::embeddedCount() == 57);
+        assert(FirmwareStore::embeddedCount() == 67);
         size_t fwSize = 0;
         const auto* fwData = FirmwareStore::findEmbedded("renoir_gpu_info.bin", fwSize);
         assert(fwData != nullptr && fwSize > 0);
+        size_t ycTocSize = 0;
+        const auto* ycToc = FirmwareStore::findEmbedded("yellow_carp_toc.bin", ycTocSize);
+        assert(ycToc != nullptr && ycTocSize == 1792);
+        size_t ycDmcubSize = 0;
+        const auto* ycDmcub = FirmwareStore::findEmbedded("yellow_carp_dmcub.bin", ycDmcubSize);
+        assert(ycDmcub != nullptr && ycDmcubSize == 236048);
 
         // Verify role lookup across Raven, Picasso, Raven2, Renoir, Lucienne, Cezanne, Barcelo
         const uint16_t ids[][2] = {

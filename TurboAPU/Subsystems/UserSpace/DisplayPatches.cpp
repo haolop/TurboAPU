@@ -8,6 +8,7 @@
 
 #include <Subsystems/UserSpace/DisplayPatches.hpp>
 #include <Subsystems/UserSpace/UserPatchesGfx9.generated.hpp>
+#include <Subsystems/UserSpace/UserPatchesGfx103.generated.hpp>
 #ifdef KERNEL
 #include <Headers/kern_mach.hpp>
 #include <Headers/kern_patcher.hpp>
@@ -65,6 +66,11 @@ void DisplayPatches::resetForArchitecture(ApuArchitecture arch, const UserPatchF
                                           const GlBlendCapabilityParams& glParams) {
     if (arch == ApuArchitecture::VegaGfx9) {
         resetFromSpecs(kGfx9PatchRules, sizeof(kGfx9PatchRules) / sizeof(kGfx9PatchRules[0]), flags, darwinMajor,
+                       metalParams, glParams);
+        return;
+    }
+    if (arch == ApuArchitecture::Rdna2Gfx103) {
+        resetFromSpecs(kGfx103PatchRules, sizeof(kGfx103PatchRules) / sizeof(kGfx103PatchRules[0]), flags, darwinMajor,
                        metalParams, glParams);
         return;
     }
