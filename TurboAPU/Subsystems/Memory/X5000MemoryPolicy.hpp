@@ -64,6 +64,142 @@ namespace TurboAPU::VegaGfx9::X5000Memory
         return bucketFor(count, batchBucketLimits, batchBucketCount);
     }
 
+    // IOAccel objects can be zone-aligned. Mix in the page number so objects at
+    // the same offset in successive pages do not form a single long chain.
+    constexpr size_t registryHash(const uintptr_t address)
+    {
+        return (address >> 4) ^ (address >> 12) ^ (address >> 20);
+    }
+
+    struct ContiguousGroups
+    {
+        uint32_t runs{0};
+        uint32_t pages{0};
+    };
+
+    // Only a 128-byte-aligned run of 16 PTEs can cover a complete 64 KiB group.
+    // This counts potential groups for diagnostics. PTEs remain 4 KiB.
+    inline ContiguousGroups contiguousGroups(const uint64_t firstEntry, const uint64_t* addresses,
+                                              const uint32_t count)
+    {
+        ContiguousGroups groups{};
+        const uint32_t first = (0U - static_cast<uint32_t>(firstEntry >> 3)) & 15U;
+        for (uint32_t i = first; i + 16 <= count;) {
+            const auto base = addresses[i];
+            if ((base & 0xFFFF) != 0 || addresses[i + 15] != base + 15 * 4096) {
+                i += 16;
+                continue;
+            }
+            uint32_t end = i + 1;
+            while (end < count && addresses[end] == base + uint64_t{4096} * (end - i)) { ++end; }
+            const auto pages = (end - i) & ~15U;
+            if (pages != 0) {
+                ++groups.runs;
+                groups.pages += pages;
+            }
+            i += pages != 0 ? pages : 16;
+        }
+        return groups;
+    }
+
+    // A VA only identifies a mapping within its page table. Native allocations in
+    // another address space can have exactly the same base and length.
+    struct UnmapRange
+    {
+        const void* context{nullptr};
+        uint64_t    address{0};
+        uint64_t    size{0};
+
+        // Keep the address after release for same-VA recommit accounting.
+        constexpr bool committed() const { return context != nullptr; }
+
+        constexpr bool contains(const void* vm, const uint64_t va, const uint64_t length) const
+        {
+            return committed() && context == vm && address != 0 && va >= address && length != 0
+                   && length <= size && va - address <= size - length && size - 1 <= UINT64_MAX - address;
+        }
+    };
+
+    struct TaskMapping
+    {
+        void*        object{nullptr};
+        const void*  task{nullptr};
+        TaskMapping* next{nullptr};
+        UnmapRange   range{};
+        uint64_t     releasedAt{0};
+    };
+
+    // Accessed under the backing lock or after detaching the entire backing.
+    // Most backings have only one mapping. Keep that slot in the backing and
+    // allocate additional records only for simultaneous mappings.
+    struct MappingList
+    {
+        TaskMapping* head{nullptr};
+        TaskMapping  local{};
+
+        TaskMapping* find(const void* object) const
+        {
+            auto* item = head;
+            while (item && item->object != object) { item = item->next; }
+            return item;
+        }
+
+        bool add(void* object, const void* task, TaskMapping* extra = nullptr)
+        {
+            if (!extra && local.object) { return false; }
+            auto* const item = extra ? extra : &local;
+            *item = {object, task, head};
+            head  = item;
+            return true;
+        }
+
+        // Only a separately allocated record can escape the lock for IOFree.
+        bool remove(const void* object, TaskMapping*& toFree)
+        {
+            toFree = nullptr;
+            auto** link = &head;
+            while (*link && (*link)->object != object) { link = &(*link)->next; }
+            auto* const item = *link;
+            if (!item) { return false; }
+            *link = item->next;
+            if (item == &local) { local = {}; }
+            else { toFree = item; }
+            return true;
+        }
+    };
+
+    // Only the owning thread can read or change the mapping during the synchronous
+    // release. A competing thread simply runs the native writer. Nesting on the
+    // owner temporarily hides the outer mapping, even for an unmanaged release.
+    template<typename Thread>
+    class ReleaseScope
+    {
+        Thread owner{nullptr};
+        void*  mapping{nullptr};
+
+    public:
+        void* current(Thread thread) const
+        {
+            return thread != nullptr && __atomic_load_n(&owner, __ATOMIC_ACQUIRE) == thread ? mapping : nullptr;
+        }
+
+        template<typename Release>
+        bool run(Thread thread, void* object, Release release)
+        {
+            if (thread == nullptr) { return release(object); }
+            Thread expected = nullptr;
+            const bool outer = __atomic_compare_exchange_n(&owner, &expected, thread, false, __ATOMIC_ACQ_REL,
+                                                           __ATOMIC_ACQUIRE);
+            if (!outer && expected != thread) { return release(object); }
+            auto* const previous = mapping;
+            mapping              = object;
+            const bool result    = release(object);
+            mapping              = previous;
+            if (outer) { __atomic_store_n(&owner, static_cast<Thread>(nullptr), __ATOMIC_RELEASE); }
+            return result;
+        }
+    };
+
     enum class ResourceKind : uint8_t
     {
         DataBuffer   = 0x0A,
@@ -79,6 +215,88 @@ namespace TurboAPU::VegaGfx9::X5000Memory
         Texture,
         Surface,
     };
+
+    // The cache consumes the reference that the caller is releasing. A mapped
+    // texture may have exactly one other reference, held by an idle orphan.
+    // Never infer that ownership from a retain count alone.
+    struct HotTextureState
+    {
+        uint32_t retains;
+        int32_t  mappings;
+        uint32_t wires;
+        bool     tracked;
+        bool     uniqueOrphan;
+        bool     sameAddressSpace;
+    };
+
+    constexpr bool reusableTexture(const HotTextureState& state)
+    {
+        if (state.retains == 1) {
+            return state.mappings == 0 && state.wires == 0 && !state.tracked;
+        }
+        return state.retains == 2 && state.mappings == 1 && state.wires == 1 && state.tracked
+               && state.uniqueOrphan && state.sameAddressSpace;
+    }
+
+    constexpr uint64_t nativePoolLimit = 24 * MiB;
+    constexpr uint64_t maxCachedTexture = 96 * MiB;
+    // Three common render sizes can coexist within the former two-entry byte limit.
+    constexpr size_t   mediumMappedSlots  = 3;
+    constexpr uint64_t mediumMappedBudget = 2 * nativePoolLimit;
+
+    // Only applies to a texture with one retained mapping. The single-reference
+    // path and the native-small placement decision are independent of this rule.
+    constexpr bool cacheableMappingSize(uint64_t size)
+    {
+        return size > 4 * MiB && size <= maxCachedTexture;
+    }
+
+    struct CacheSlot
+    {
+        size_t index;
+        bool   duplicate;
+    };
+
+    // Called under the cache lock. Count is the no-slot sentinel. A medium
+    // mapped texture may replace only another such texture and only if that
+    // one eviction suffices. Other requests reclaim these slots first.
+    template<typename Entry, size_t Count>
+    inline CacheSlot chooseCacheSlot(const Entry (&entries)[Count], const void* memory, uint64_t size,
+                                     bool medium, uint64_t used, uint64_t budget)
+    {
+        if (used > budget || size > budget) { return {Count, false}; }
+        auto available = budget - used;
+        if (medium) {
+            // Apply both limits to empty slots and to victim selection. Read the
+            // eight entries here so lookup and flush need no extra bookkeeping.
+            auto remaining = mediumMappedBudget;
+            for (const auto& item : entries) {
+                if (!item.memory || !item.medium) { continue; }
+                if (item.size > remaining) { return {Count, false}; }
+                remaining -= item.size;
+            }
+            if (remaining < available) { available = remaining; }
+        }
+        size_t empty = Count, oldest = Count, oldestMedium = Count, mediums = 0;
+        for (size_t i = 0; i < Count; ++i) {
+            const auto& item = entries[i];
+            if (item.memory == memory) { return {Count, true}; }
+            if (!item.memory) {
+                empty = i;
+                continue;
+            }
+            if (item.medium) {
+                ++mediums;
+                if (medium && size > available && item.size < size - available) { continue; }
+                if (oldestMedium == Count || item.stamp < entries[oldestMedium].stamp) { oldestMedium = i; }
+            }
+            else if (!medium && (oldest == Count || item.stamp < entries[oldest].stamp)) { oldest = i; }
+        }
+        if (empty != Count && size <= available && (!medium || mediums < mediumMappedSlots)) {
+            return {empty, false};
+        }
+        return {oldestMedium != Count ? oldestMedium : oldest, false};
+    }
 
     enum class Residency : uint8_t
     {

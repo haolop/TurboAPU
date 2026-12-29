@@ -17,6 +17,8 @@ If `./macos-samples/` is not populated, `verify-kc` and `verify-dyld` skip missi
 - **Kext Load Order**: `Lilu.kext` (>= 1.7.0) -> `TurboAPU.kext` -> `AppleALC.kext` (must load after `TurboAPU.kext`). Remove `WhateverGreen.kext`.
 - **Boot Args**: `-tadbg` for verbose logging (`-taoled` for OLED AUX backlight; `-taedpdelay` to opt in to the 250 ms embedded eDP power-on settling delay; `-taoff` to disable).
 - **Unified Memory**: `-tauma` enables the complete experimental path on Renoir-family APUs (native-small placement, hot backing cache, PTE map/release coalescing, pooled hand-back, and dynamic Metal/OpenGL budgets); there are no separate UMA tuning boot arguments. Inspect `debug.turboapu_uma` via `sysctl` for residency, pool, cache, budget, and PTE telemetry, and check the GPU's `TurboAPUUnifiedMemory` IORegistry property for activation state. See [X5000_UNIFIED_MEMORY.md](X5000_UNIFIED_MEMORY.md).
+  - `TurboAPUUnifiedMemoryMappedCache` reports whether the optional mapped-texture ABI and route checks passed. Compare `debug.turboapu_uma.hot_cache_mapped_hits` with `pool_large_requests` over the same workload.
+  - `debug.turboapu_uma.hot_cache_medium_mapped_hits` counts the subset of mapped hits over 4 MiB through 24 MiB. Compare with `native_small_fallback_budget`, `pool_requests` and `pte_map_entries`. Native allocations bypass this cache.
 - **IORegistry & Kernel Log Checks**:
   ```bash
   ioreg -l -w0 | grep -E "turboapu-|IOGVACodec|model"
@@ -24,6 +26,7 @@ If `./macos-samples/` is not populated, `verify-kc` and `verify-dyld` skip missi
   ```
   Key diagnostics:
   - `turboapu-vram-fallback`: `routed`, `contig`, `nonContig`, `fullUma`, `fine`, `fail`
+  - Run `sysctl debug.turboapu_vcn` after VCN2 starts. Compare `engine_resets`, `group_resets`, `fence_replays` and `faults_cleared` before and after playback or wake. These counters are live. The matching IORegistry properties are startup snapshots.
   - `turboapu-disp-timing` (with `-tadbg`): bounded display bring-up waterfall (`t=` / `dur=` in ms) for `powerUp`, `detectAll`, `detectLink`, `dpPwrCtrl`, `trainAttempt`, and `connEn`
 - **Functional Matrix**:
   - [ ] Boot & detection (`turboapu-family`, `turboapu-dcn`, `turboapu-vcn`)

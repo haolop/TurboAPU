@@ -12,7 +12,7 @@ special, and auxiliary allocations native.
 - pageable system-memory backing for eligible resources
 - native-small placement: up to 96 MiB of the native carve-out is reserved for small
   (<= 64 MiB) textures to keep create/use/release latency low
-- hot backing cache: up to 256 MiB of recently released same-task backings are cached
+- hot backing cache for up to eight same-task pooled textures within 256 MiB
 - PTE mapping and release coalescing, including unmap coalescing
 - pooled backing hand-back with large buffer-pool buckets on machines with enough RAM
 - dynamic Metal working-set/segment budgets and OpenGL command budgets through the
@@ -27,6 +27,53 @@ Metal/OpenGL budget sites are only exposed to `UserPatchEngine` after both ABI c
 install successfully. APFS verification restores the original page bytes through the
 same page cache.
 
+## Repeated frame allocations
+
+A 3840 × 2160 BGRA target uses about 32 MiB. Creating a new one every frame can
+require thousands of 4 KiB PTEs even when the descriptor pool serves every request.
+The cache can keep the caller's last reference to a pooled, wired texture with no
+remaining resource, preparation or unfinished GPU events. It requires the shared
+release and pool hand-back routes so teardown can drain the cache.
+
+For requests over 4 MiB through 96 MiB, the pool can also reuse a texture
+with one idle mapping. This path requires extra IOAccelerator ABI checks. The
+only additional reference must belong to a single orphan in the native mapping
+array. Its task, committed page table and one outstanding wire must agree with
+the registry. Cache lookup matches the shared object, task, size, options and
+alignment. It rechecks live state before attaching the new resource and leaves
+the native wire count and flags intact. If the collector has invalidated a cached
+backing, the request falls back to the factory. Scanout, imported surfaces and
+live video decoder buffers are excluded.
+
+At most three of the existing eight slots can hold mapped textures over 4 MiB
+through 24 MiB, with a combined limit of 48 MiB. This fits the measured
+1080p, 1440p and 1800p allocations (46.875 MiB including padding). They only
+use spare capacity or replace a member of that class when one eviction satisfies
+both byte limits. For example, three 16 MiB entries prevent caching a new
+24 MiB mapped texture until some other operation frees space. Large textures and the original
+unmapped path can reclaim these slots first. Selection and detachment use the
+same lock, with native release outside the lock. The overall 256 MiB limit and
+native-small placement priority are unchanged.
+
+Cache insertion verifies the `AMDAccelSysMemory` type before reading the
+alignment field, including requests with no explicit alignment. The idle
+mapping check reuses the native mapping count read under the registry lock.
+
+On release, the synchronous `releaseFromGPUPageTable` call identifies the
+mapping for `unmapVA`. Only its backing, task, page table and covered range can
+qualify for coalescing. This avoids scanning all tasks under the registry lock
+and prevents equal virtual addresses in different address spaces from matching.
+Untracked releases and competing threads use the native writer.
+The owner flushes its final pending page-table clears before
+`endDMAUpdates` submits the native update. If the driver cannot verify the
+call from `unmapVA` or install both hooks, unmaps use the native writer.
+
+Each backing contains one reusable mapping record. Its first mapping can be
+tracked during the registry lookup without a separate kernel allocation.
+Concurrent mappings beyond the first use separately allocated records.
+Removing the embedded record clears its task, VA, context and eviction
+history before the next use. Only managed backings trigger fixed-VA pruning.
+
 ## Telemetry
 
 - `sysctl debug.turboapu_uma` — placement, residency, pool, hot cache, PTE, budget,
@@ -35,7 +82,16 @@ same page cache.
   `TurboAPUUnifiedMemoryPoolBuckets`, `TurboAPUUnifiedMemoryHandBack`,
   `TurboAPUUnifiedMemoryPTECoalescing`, `TurboAPUUnifiedMemoryNativeSmall`,
   `TurboAPUUnifiedMemoryNativeSmallBudgetMiB`, `TurboAPUUnifiedMemoryUnmapCoalescing`,
-  `TurboAPUUnifiedMemoryHotCache`, `TurboAPUUnifiedMemoryHotCacheBudgetMiB`
+  `TurboAPUUnifiedMemoryHotCache`, `TurboAPUUnifiedMemoryHotCacheBudgetMiB`,
+  `TurboAPUUnifiedMemoryMappedCache` (extra ABI checks and large pool available)
+
+In telemetry version 2, `hot_cache_mapped_hits` counts the subset of `hot_cache_hits` that still had
+a committed orphan at reuse. Check it alongside `pool_large_requests`,
+`mapping_orphaned`, `map_va_ns` and `unmap_va_ns` over the same workload.
+`unmap_va_managed_calls` now excludes unrelated tasks with overlapping VAs.
+The counters are system-wide and may include other applications.
+Compare the increase in `mapping_inline` with `mapping_tracked_total` to
+measure how many mapping records avoided a separate kernel allocation.
 
 The failure counters should remain zero:
 
@@ -51,6 +107,8 @@ Host tests in `Tests/test_memory_policy.cpp` are run by `make test`. They cover:
 
 - primary-backing placement rules and native-small eligibility/budget checks
 - residency state transitions
+- mapping scope nesting, task isolation, VA range overflow, hot texture ownership,
+  medium entry limits, victim selection, registry distribution and 64 KiB group accounting
 - alignment, wired budget, single-allocation, recommended working-set, and native/UMA
   OpenGL command budget calculations
 - large pool-bucket selection and carve-out edge cases
@@ -62,9 +120,18 @@ UMA behavior. Those require on-hardware validation using the Metal/OpenGL budget
 resource churn/leak checks, and pressure workloads. Diagnostic logs should be checked
 for `TurboAPU` messages from the `UnifiedMemory` subsystem.
 
+For optional GPU timing and application-level checks, see the [UMA benchmark guide](UMA_BENCHMARK.md).
+
+### Host lookup benchmark
+
+Run `python3 Tests/bench_uma_lookup.py` with the local `v0.7.4` tag available.
+The script compiles the old and current unmap predicates with mock objects and
+an uncontended host lock. It writes `build/uma-lookup/lookup.csv`. These timings
+isolate CPU lookup cost. They cannot predict end-to-end graphics performance.
+
 ## Validation Log
 
-The current implementation has been exercised on one machine:
+Earlier hardware validation of the original UMA path used one machine.
 
 - Renoir `0x1636`, 64 GiB RAM, 512 MiB BIOS UMA carve-out
 - macOS 26.7.4 (`25G429`), Darwin 25.6.0, x86_64
@@ -89,8 +156,9 @@ Observed on that configuration:
   testing even though the ABI checks are implemented for macOS 13-26.
 - External display hotplug, system sleep/wake, and long-duration soak tests have not
   been validated with this implementation.
-- Hot-cache hit rates depend on the workload; create/release patterns that release
-  resources at process teardown may not populate it.
+- The single-orphan cache, inline mapping records and scoped unmap logic
+  still need post-boot validation. Hot-cache hit rates depend on the workload. Resources
+  released only at process teardown have no opportunity for reuse.
 - Unified-memory PTEs are 4 KiB, so dependent-load latency can be higher than native
   large-page carve-out mappings.
 - See [PROVENANCE.md](PROVENANCE.md) for binary provenance.

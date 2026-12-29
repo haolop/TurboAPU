@@ -22,6 +22,9 @@
 #include <libkern/c++/OSNumber.h>
 #include <libkern/c++/OSString.h>
 #include <string.h>
+#include <sys/sysctl.h>
+
+SYSCTL_DECL(_debug);
 
 namespace TurboAPU::Subsystems::Media {
 
@@ -119,6 +122,28 @@ uint32_t gX6000VtableFixed {0U};
 uint32_t gVideoCmdGuarded {0U};
 uint32_t gVcnFaultsCleared {0U};
 uint32_t gVcnEngineResets {0U};
+
+// IORegistry contains a startup snapshot. Expose the existing counters by
+// reference so monitoring does not allocate or publish from a reset handler.
+SYSCTL_NODE(_debug, OID_AUTO, turboapu_vcn, CTLFLAG_RD | CTLFLAG_LOCKED, nullptr, "TurboAPU VCN recovery");
+SYSCTL_UINT(_debug_turboapu_vcn, OID_AUTO, engine_resets, CTLFLAG_RD | CTLFLAG_LOCKED, &gVcnEngineResets, 0,
+            "VCN engine reset attempts");
+SYSCTL_UINT(_debug_turboapu_vcn, OID_AUTO, group_resets, CTLFLAG_RD | CTLFLAG_LOCKED, &gGroupResets, 0,
+            "VCN channel group resets");
+SYSCTL_UINT(_debug_turboapu_vcn, OID_AUTO, fence_replays, CTLFLAG_RD | CTLFLAG_LOCKED, &gFenceReplays, 0,
+            "VCN fence-only replay submissions");
+SYSCTL_UINT(_debug_turboapu_vcn, OID_AUTO, faults_cleared, CTLFLAG_RD | CTLFLAG_LOCKED, &gVcnFaultsCleared, 0,
+            "Matching MMHUB faults cleared during VCN recovery");
+
+void registerRecoveryCounters() {
+    static bool registered = false;
+    if (__atomic_exchange_n(&registered, true, __ATOMIC_ACQ_REL)) { return; }
+    sysctl_register_oid(&sysctl__debug_turboapu_vcn);
+    sysctl_register_oid(&sysctl__debug_turboapu_vcn_engine_resets);
+    sysctl_register_oid(&sysctl__debug_turboapu_vcn_group_resets);
+    sysctl_register_oid(&sysctl__debug_turboapu_vcn_fence_replays);
+    sysctl_register_oid(&sysctl__debug_turboapu_vcn_faults_cleared);
+}
 
 bool patchHwVtableSlot(KernelPatcher& patcher, size_t id, const char* symbol, uint32_t oldDisp, uint32_t newDisp,
                        size_t expectedHits = 1U, size_t scanLimit = 0x200U) {
@@ -1114,6 +1139,7 @@ void VcnMediaController::publishAcceleratorProperties(IORegistryEntry* accelServ
         return;
     }
 
+    registerRecoveryCounters();
     accelService->setProperty("IODVDBundleName", "AMDRadeonVADriver2");
     accelService->setProperty("IOGVACodec", "AMDVCN2");
 

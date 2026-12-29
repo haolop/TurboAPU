@@ -62,6 +62,7 @@ For diagnostic/internal flags (`-tanopsp`, `-tasmustub`, `-tasuppressgpu`, `-tad
    ```bash
    make audit       # Repository hygiene, SPDX & provenance audit
    make test        # Host-side C++17 unit tests & topology simulations
+   make uma-probe   # Optional 4K VideoToolbox/Metal timing tool
    make verify-kc   # Optional: macOS 13-26 SystemKernelExtensions.kc symbol check
    make verify-dyld # Optional: dyld_shared_cache & GLDriver signature check
    make debug       # Build Debug TurboAPU.kext -> build/Debug/

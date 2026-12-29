@@ -81,8 +81,13 @@ namespace
     constexpr char mergeEventsSymbol[]   = "__ZN13IOAccelMemory20merge_mapping_eventsEP12IOAccelEvent";
     constexpr char sharedReleaseSymbol[] = "__ZN25IOAccelOrphanedMemoryPool13sharedReleaseEP14IOAccelShared2";
     constexpr char memoryReleaseSymbol[] = "__ZNK13IOAccelMemory7releaseEv";
+    constexpr char checkOrphanSymbol[]   = "__ZN13IOAccelMemory18check_orphan_stateEv";
+    constexpr char incrementWireSymbol[] = "__ZN16IOAccelSysMemory20increment_wire_countEv";
+    constexpr char decrementWireSymbol[] = "__ZN16IOAccelSysMemory20decrement_wire_countEv";
     constexpr char pteUpdateSymbol[] =
         "__ZN29AMDRadeonX5000_AMDHWVMContext36updateContiguousPTEsWithDMAUsingAddrEyyyyy";
+    constexpr char endDMAUpdatesSymbol[] =
+        "__ZN29AMDRadeonX5000_AMDHWVMContext13endDMAUpdatesEb";
     constexpr char mapVMPTSymbol[] = "__ZN29AMDRadeonX5000_AMDHWVMContext7mapVMPTEP12AMD_VMPT_CTL15eAMD_VMPT_LEVELjyyy";
     constexpr char mapVASymbol[] =
         "__ZN29AMDRadeonX5000_AMDHWVMContext5mapVAEyP13IOAccelMemoryyyN24AMDRadeonX5000_IAMDHWVMM10VmMapFlagsE";
@@ -155,9 +160,7 @@ namespace
     constexpr size_t memorySize                = 0x40;
     constexpr size_t memoryOptionsOffset       = 0xD8;
     constexpr size_t sysMemoryAlignment        = 0x1A0;
-    constexpr size_t memoryField14             = 0x14;
-    constexpr size_t memoryPoolState           = 0xC0;
-    constexpr size_t memoryAcceleratorRef      = 0xE0;
+    constexpr size_t memoryWireCount           = 0x14;
     constexpr size_t acceleratorWiredLimit     = 0x348;
     constexpr size_t acceleratorWiredBytes     = 0x350;
     constexpr size_t deviceAccelerator         = 0x108;
@@ -197,6 +200,9 @@ namespace
     constexpr UInt8  setFlagsKeepMappings[] = {0x40, 0xF6, 0xC6, 0x02, 0x74, 0x04, 0x80, 0x4F, 0x0D, 0x10};
     // pruneOrphanedMappings walks the mapping array: movswq|movzwl 0x5a(%rdi).
     constexpr size_t memoryMappingCount = 0x5A;
+    constexpr size_t memoryMappings     = 0x50;
+    constexpr size_t mappingFlags       = 0x10;
+    constexpr UInt8  mappingOrphanedBit = 1U << 3;
 
     // Native buffer pool. IOAccelSysMemory::orphanIt hands a pooled backing's descriptors back with
     // releaseDescriptors(pool = accel+0xc30 if accel+0x9bc, memory+0xf8, memory+0x100, *(shared+0x80) or kernel_task,
@@ -253,7 +259,6 @@ namespace
     // is dropped, so remainders below 64 KiB use 4 KiB pieces. Idle wired memory: 24-32 x 4 MiB in the first bucket.
     constexpr UInt32 largeWiredInfo[15]     = {22, 32, 24, 20, 64, 24, 18, 32, 24, 16, 32, 24, 12, 32, 24};
     constexpr UInt32 largePurgeableInfo[15] = {22, 32, 0, 20, 64, 0, 18, 16, 0, 16, 16, 0, 12, 16, 0};
-    constexpr UInt64 nativePoolLimit        = 24ULL << 20;
     constexpr size_t poolRequestBuckets     = 7;
     constexpr UInt64 poolRequestLimits[poolRequestBuckets] = {
         64ULL << 10, 256ULL << 10, 1ULL << 20, 4ULL << 20, 24ULL << 20, 96ULL << 20, UINT64_MAX,
@@ -459,7 +464,7 @@ namespace
     bool               ioReady{false};
     bool               amdReady{false};
     UInt32             active{0};
-    UInt64             telemetryVersion{1};
+    UInt64             telemetryVersion{2};
     UInt64             featureFlags{0};
     UInt32             requestedBudgetMiB{0};
     const OSMetaClass* acceleratorClass{nullptr};
@@ -483,6 +488,9 @@ namespace
     // The prune collector reads the VMPT event from the routed releaseFromGPUPageTable. installX5000 verifies the
     // route and turns the pooled path off without it.
     bool              releasePTERouted{false};
+    bool              mappingRoutesVerified{false};
+    bool              unmapPTEReady{false};
+    X5000Memory::ReleaseScope<thread_t> releaseScope{};
     void*             activePool{nullptr};
     mach_vm_address_t originalSharedRelease{0};
     mach_vm_address_t originalPrune{0};
@@ -564,6 +572,9 @@ namespace
     UInt32 hotCacheBudgetMiB{0};
     UInt64 hotCacheBudgetBytes{0};
     bool   hotCacheEnabled{false};
+    bool   mappedCacheVerified{false};
+    UInt64 hotCacheMappedHits{0};
+    UInt64 hotCacheMediumMappedHits{0};
     UInt64 hotCacheBytes{0};
     UInt64 hotCachePeakBytes{0};
     UInt64 hotCacheHits{0};
@@ -600,6 +611,7 @@ namespace
     UInt64 mappingTrackingFailures{0};
     UInt64 mappingInitCalls{0};
     UInt64 mappingTrackedTotal{0};
+    UInt64 mappingInline{0};
     UInt64 mappingTrackedLive{0};
     UInt64 mappingTrackedPeak{0};
     UInt64 mappingFreeCalls{0};
@@ -675,16 +687,7 @@ namespace
     UInt64 mapVaHistogram[X5000Memory::latencyBucketCount]{};
     UInt64 unmapVaHistogram[X5000Memory::latencyBucketCount]{};
 
-    struct TaskMapping
-    {
-        const void*  object;
-        const void*  task;
-        TaskMapping* next;
-        UInt64       address{0};
-        UInt64       size{0};
-        UInt64       releasedAt{0};
-        bool         committed{false};
-    };
+    using X5000Memory::TaskMapping;
 
     struct Backing
     {
@@ -692,7 +695,8 @@ namespace
         Backing*     next;
         UInt64       size;
         Residency    residency;
-        TaskMapping* mappings{nullptr};
+        BackingKind  kind;
+        X5000Memory::MappingList mappings{};
         UInt64       evictionEpoch{0};
         bool         poolReturned{false};
     };
@@ -712,15 +716,17 @@ namespace
         void*     task{nullptr};
         UInt64    size{0};
         UInt32    options{0};
+        UInt32    alignment{0};
         UInt64    stamp{0};
+        bool      medium{false};
     };
 
     constexpr size_t hotCacheSlots = 8;
 
     IOSimpleLock* backingLock{nullptr};
-    Backing*      backingBuckets[256]{};
+    Backing*      backingBuckets[1024]{};
     IOSimpleLock*     nativeSmallLock{nullptr};
-    NativeSmallEntry* nativeSmallBuckets[64]{};
+    NativeSmallEntry* nativeSmallBuckets[256]{};
     IOSimpleLock*     hotCacheLock{nullptr};
     HotCacheEntry     hotCache[hotCacheSlots]{};
 
@@ -833,7 +839,7 @@ namespace
     Backing*& bucketFor(void* const memory)
     {
         const auto address = reinterpret_cast<uintptr_t>(memory);
-        const auto hash    = (address >> 4) ^ (address >> 12);
+        const auto hash    = X5000Memory::registryHash(address);
         return backingBuckets[hash % arrsize(backingBuckets)];
     }
 
@@ -841,13 +847,6 @@ namespace
     {
         auto** link = &bucketFor(memory);
         while (*link != nullptr && (*link)->memory != memory) { link = &(*link)->next; }
-        return link;
-    }
-
-    TaskMapping** findMapping(Backing& backing, const void* const mapping)
-    {
-        auto** link = &backing.mappings;
-        while (*link != nullptr && (*link)->object != mapping) { link = &(*link)->next; }
         return link;
     }
 
@@ -872,8 +871,8 @@ namespace
 
     bool hasOtherTask(const Backing& backing, const TaskMapping& mapping)
     {
-        for (auto* peer = backing.mappings; peer != nullptr; peer = peer->next) {
-            if (peer->address != 0 && peer->task != mapping.task) { return true; }
+        for (auto* peer = backing.mappings.head; peer != nullptr; peer = peer->next) {
+            if (peer->range.address != 0 && peer->task != mapping.task) { return true; }
         }
         return false;
     }
@@ -887,39 +886,35 @@ namespace
         return managed;
     }
 
-    bool managedUnmapRange(const UInt64 address, const UInt64 length)
+    // releaseFromGPUPageTable synchronously calls unmapVA on the task's VM context.
+    // Look up only that mapping. Never search other tasks for a covering VA.
+    bool managedUnmapRange(void* const context, const UInt64 address, const UInt64 length)
     {
-        if (address == 0 || length == 0) { return false; }
+        auto* const mapping = releaseScope.current(current_thread());
+        if (mapping == nullptr) { return false; }
+        auto* const memory  = getMember<void*>(mapping, mappingMemory);
+        auto* const task    = getMember<void*>(mapping, mappingTask);
+        bool        managed = false;
         IOSimpleLockLock(backingLock);
-        for (auto* backing : backingBuckets) {
-            for (; backing != nullptr; backing = backing->next) {
-                for (auto* mapping = backing->mappings; mapping != nullptr; mapping = mapping->next) {
-                    if (mapping->committed && mapping->address != 0 && address >= mapping->address
-                        && length <= mapping->size && address - mapping->address <= mapping->size - length)
-                    {
-                        IOSimpleLockUnlock(backingLock);
-                        return true;
-                    }
-                }
-            }
+        if (auto* const backing = *findBacking(memory)) {
+            const auto* const entry = backing->mappings.find(mapping);
+            managed = entry != nullptr && entry->task == task && entry->range.contains(context, address, length);
         }
         IOSimpleLockUnlock(backingLock);
-        return false;
+        return managed;
     }
 
     NativeSmallEntry*& nativeSmallBucket(void* const resource)
     {
         const auto address = reinterpret_cast<uintptr_t>(resource);
-        return nativeSmallBuckets[(address >> 4) % arrsize(nativeSmallBuckets)];
+        const auto hash    = X5000Memory::registryHash(address);
+        return nativeSmallBuckets[hash % arrsize(nativeSmallBuckets)];
     }
 
     UInt64 nativeSmallUsedBytes()
     {
-        if (nativeSmallLock == nullptr) { return 0; }
-        IOSimpleLockLock(nativeSmallLock);
-        const auto used = nativeSmallBytes;
-        IOSimpleLockUnlock(nativeSmallLock);
-        return used;
+        // Preflight only. The reservation still checks the budget under nativeSmallLock.
+        return __atomic_load_n(&nativeSmallBytes, __ATOMIC_RELAXED);
     }
 
     enum class NativeSmallReservation
@@ -951,7 +946,8 @@ namespace
             IOFree(entry, sizeof(NativeSmallEntry));
             return NativeSmallReservation::Duplicate;
         }
-        if (nativeSmallBytes > nativeSmallBudgetBytes || size > nativeSmallBudgetBytes - nativeSmallBytes) {
+        const auto used = nativeSmallUsedBytes();
+        if (used > nativeSmallBudgetBytes || size > nativeSmallBudgetBytes - used) {
             IOSimpleLockUnlock(nativeSmallLock);
             IOFree(entry, sizeof(NativeSmallEntry));
             return NativeSmallReservation::Budget;
@@ -959,8 +955,8 @@ namespace
         auto& bucket      = nativeSmallBucket(resource);
         *entry            = {resource, size, monotonicNs(), bucket};
         bucket            = entry;
-        nativeSmallBytes += size;
-        if (nativeSmallBytes > nativeSmallPeakBytes) { nativeSmallPeakBytes = nativeSmallBytes; }
+        __atomic_store_n(&nativeSmallBytes, used + size, __ATOMIC_RELAXED);
+        if (used + size > nativeSmallPeakBytes) { nativeSmallPeakBytes = used + size; }
         IOSimpleLockUnlock(nativeSmallLock);
 
         increment(nativeSmallReservations);
@@ -979,7 +975,7 @@ namespace
         if (*link != nullptr) {
             released          = *link;
             *link             = released->next;
-            nativeSmallBytes -= released->size;
+            __atomic_store_n(&nativeSmallBytes, nativeSmallUsedBytes() - released->size, __ATOMIC_RELAXED);
         }
         IOSimpleLockUnlock(nativeSmallLock);
         if (released != nullptr) {
@@ -1018,58 +1014,67 @@ namespace
         if (reason < arrsize(hotCacheSkipReasons)) { increment(hotCacheSkipReasons[reason]); }
     }
 
-    int hotCacheSkipReason(OSObject* const memory, void* const task)
+    // Under the registry lock, after checking the mapped-cache ABI, task,
+    // page table and native mapping count. Require the native orphan and
+    // our committed mapping to agree before allowing the extra reference.
+    bool ownsIdleMapping(OSObject* const memory, const TaskMapping* const entry)
     {
-        if (memory == nullptr) { return HotCacheSkipUnmanaged; }
-        if (memory->getRetainCount() != 1) { return HotCacheSkipRetain; }
+        if (entry->next != nullptr) { return false; }
+        auto* const maps = getMember<void**>(memory, memoryMappings);
+        return maps != nullptr && maps[0] == entry->object
+               && getMember<void*>(entry->object, mappingMemory) == memory
+               && getMember<void*>(entry->object, mappingTask) == entry->task
+               && getMember<UInt64>(entry->object, mappingGPUAddress) == entry->range.address
+               && (getMember<UInt8>(entry->object, mappingFlags) & mappingOrphanedBit) != 0;
+    }
+
+    int hotCacheSkipReason(OSObject* const memory, void* const task, bool& mapped)
+    {
+        if (task == nullptr) { return HotCacheSkipShared; }
+        const auto retains = memory->getRetainCount();
+        // Keep the single-reference rule for small textures. A retained
+        // mapping must still pass the native orphan and address-space checks.
+        if (retains != 1 && (retains != 2 || !mappedCacheVerified
+                             || !X5000Memory::cacheableMappingSize(getMember<UInt64>(memory, memorySize))))
+        {
+            return HotCacheSkipRetain;
+        }
         if (getMember<void*>(memory, memoryResource) != nullptr) { return HotCacheSkipResource; }
-        if (getPrepareCount(memory) != 0) { return HotCacheSkipPrepare; }
-        if (!allEventsComplete(memory)) { return HotCacheSkipEvents; }
+        const auto flags = getMember<UInt32>(memory, memoryFlags);
+        constexpr UInt32 required = pooledMemory | wiredMemory | keptMappings;
+        if ((flags & (required | clientBufferMemory | orphanedPurgeable)) != required
+            || ((flags >> purgeableShift) & purgeableMask) > nonVolatileState)
+        {
+            return HotCacheSkipBacking;
+        }
         IOSimpleLockLock(backingLock);
         auto* const backing = *findBacking(memory);
         auto        reason  = HotCacheSkipReasonCount;
-        if (backing == nullptr || backing->poolReturned || backing->residency != Residency::Wired) {
+        if (backing == nullptr || backing->kind != BackingKind::Texture || backing->poolReturned
+            || backing->residency != Residency::Wired)
+        {
             reason = HotCacheSkipBacking;
         }
         else {
-            for (auto* mapping = backing->mappings; mapping != nullptr; mapping = mapping->next) {
-                if (mapping->address != 0 && mapping->task != task) {
-                    reason = HotCacheSkipOtherTask;
-                    break;
-                }
-            }
+            const auto* const entry = backing->mappings.head;
+            const auto mappings = getMember<SInt16>(memory, memoryMappingCount);
+            const auto wires = mappedCacheVerified ? getMember<UInt32>(memory, memoryWireCount) : 0U;
+            const bool sameVM = retains == 2 && entry != nullptr && entry->task == task
+                                && entry->range.committed()
+                                && (getMember<UInt8>(task, taskFlags) & perTaskPageTable) != 0
+                                && entry->range.context == getMember<void*>(task, taskPageTable);
+            const bool uniqueOrphan = sameVM && mappings == 1 && ownsIdleMapping(memory, entry);
+            const X5000Memory::HotTextureState state{
+                static_cast<UInt32>(retains), mappings, wires, entry != nullptr, uniqueOrphan, sameVM};
+            if (entry != nullptr && entry->task != task) { reason = HotCacheSkipOtherTask; }
+            else if (!X5000Memory::reusableTexture(state)) { reason = HotCacheSkipRetain; }
         }
         IOSimpleLockUnlock(backingLock);
-        return reason == HotCacheSkipReasonCount ? -1 : static_cast<int>(reason);
-    }
-
-    OSObject* evictHotCacheEntry()
-    {
-        if (hotCacheLock == nullptr) { return nullptr; }
-        HotCacheEntry* oldest = nullptr;
-        IOSimpleLockLock(hotCacheLock);
-        for (auto& entry : hotCache) {
-            if (entry.memory == nullptr) { continue; }
-            if (oldest == nullptr || entry.stamp < oldest->stamp) { oldest = &entry; }
-        }
-        if (oldest != nullptr) {
-            auto* const memory = oldest->memory;
-            const auto  size   = oldest->size;
-            const auto  stamp  = oldest->stamp;
-            hotCacheBytes     -= size;
-            *oldest            = {};
-            IOSimpleLockUnlock(hotCacheLock);
-            __atomic_sub_fetch(&hotCacheEntries, 1, __ATOMIC_RELAXED);
-            increment(hotCacheEvictions);
-            increment(hotCacheEvictionBytes, size);
-            const auto now = monotonicNs();
-            if (now > stamp) {
-                recordLifetime(hotCacheLifetimeNs, hotCacheLifetimeMaxNs, hotCacheLifetimeHistogram, now - stamp);
-            }
-            return memory;
-        }
-        IOSimpleLockUnlock(hotCacheLock);
-        return nullptr;
+        if (reason != HotCacheSkipReasonCount) { return static_cast<int>(reason); }
+        if (getPrepareCount(memory) != 0) { return HotCacheSkipPrepare; }
+        if (!allEventsComplete(memory)) { return HotCacheSkipEvents; }
+        mapped = retains == 2;
+        return -1;
     }
 
     void releaseMemory(OSObject* memory);
@@ -1091,8 +1096,8 @@ namespace
             hotCacheBytes     -= entry.size;
             entry              = {};
         }
-        IOSimpleLockUnlock(hotCacheLock);
         if (count != 0) { __atomic_sub_fetch(&hotCacheEntries, count, __ATOMIC_RELAXED); }
+        IOSimpleLockUnlock(hotCacheLock);
         const auto now = monotonicNs();
         for (size_t index = 0; index < count; index++) {
             increment(hotCacheFlushes);
@@ -1107,14 +1112,20 @@ namespace
 
     bool storeHotCache(OSObject* const memory)
     {
-        if (!hotCacheEnabled || hotCacheLock == nullptr) { return false; }
+        if (!hotCacheEnabled || hotCacheLock == nullptr || !ready()) { return false; }
         if (!isManaged(memory)) {
             recordHotCacheSkip(HotCacheSkipUnmanaged);
             return false;
         }
+        // Even requests without explicit alignment read the AMDAccelSysMemory
+        // alignment field when inserting and revalidating a cache entry.
+        if (memory->metaCast(sysMemoryClass) == nullptr) {
+            recordHotCacheSkip(HotCacheSkipBacking);
+            return false;
+        }
         const auto size   = getMember<UInt64>(memory, memorySize);
         const auto shared = getMember<void*>(memory, memoryShared);
-        if (size == 0 || size > 96 * X5000Memory::MiB) {
+        if (size == 0 || size > X5000Memory::maxCachedTexture || size > hotCacheBudgetBytes) {
             recordHotCacheSkip(HotCacheSkipSize);
             return false;
         }
@@ -1123,73 +1134,118 @@ namespace
             return false;
         }
         const auto task = getMember<void*>(shared, sharedTask);
-        const auto skip = hotCacheSkipReason(memory, task);
+        bool mapped = false;
+        const auto skip = hotCacheSkipReason(memory, task, mapped);
         if (skip >= 0) {
             recordHotCacheSkip(static_cast<size_t>(skip));
             return false;
         }
 
-        while (true) {
+        const bool medium = mapped && size <= X5000Memory::nativePoolLimit;
+        // Choose and detach a victim in the same critical section. Native
+        // release may reenter the driver, so it must run after unlocking.
+        // A large request can need multiple victims. Bound retries even if
+        // another thread fills the freed space while we release one.
+        for (size_t attempt = 0; attempt < hotCacheSlots; ++attempt) {
             IOSimpleLockLock(hotCacheLock);
-            size_t freeSlot = hotCacheSlots;
-            size_t used     = 0;
-            for (size_t index = 0; index < hotCacheSlots; index++) {
-                if (hotCache[index].memory == nullptr) { freeSlot = index; }
-                else {
-                    used++;
-                }
+            const auto slot = X5000Memory::chooseCacheSlot(hotCache, memory, size, medium,
+                                                           hotCacheBytes, hotCacheBudgetBytes);
+            if (slot.index == hotCacheSlots) {
+                IOSimpleLockUnlock(hotCacheLock);
+                recordHotCacheSkip(slot.duplicate ? HotCacheSkipRetain : HotCacheSkipSlots);
+                return false;
             }
-            const bool fits = used < hotCacheSlots && hotCacheBytes + size <= hotCacheBudgetBytes;
+            auto& entry = hotCache[slot.index];
+            const auto victim = entry;
+            hotCacheBytes -= victim.size;
+            const bool fits = size <= hotCacheBudgetBytes - hotCacheBytes;
             if (fits) {
-                auto& entry = hotCache[freeSlot];
-                entry = {memory, shared, task, size, getMember<UInt32>(memory, memoryOptionsOffset), monotonicNs()};
+                entry = {memory, shared, task, size, getMember<UInt32>(memory, memoryOptionsOffset),
+                         getMember<UInt32>(memory, sysMemoryAlignment), monotonicNs(), medium};
                 hotCacheBytes += size;
                 updateMaximum(hotCachePeakBytes, hotCacheBytes);
-                const auto entries = __atomic_add_fetch(&hotCacheEntries, 1, __ATOMIC_RELAXED);
-                updateMaximum(hotCachePeakEntries, entries);
-                IOSimpleLockUnlock(hotCacheLock);
+                if (!victim.memory) {
+                    const auto entries = __atomic_add_fetch(&hotCacheEntries, 1, __ATOMIC_RELAXED);
+                    updateMaximum(hotCachePeakEntries, entries);
+                }
+            }
+            else {
+                entry = {};
+                __atomic_sub_fetch(&hotCacheEntries, 1, __ATOMIC_RELAXED);
+            }
+            IOSimpleLockUnlock(hotCacheLock);
+            if (victim.memory) {
+                increment(hotCacheEvictions);
+                increment(hotCacheEvictionBytes, victim.size);
+                const auto now = monotonicNs();
+                if (now > victim.stamp) {
+                    recordLifetime(hotCacheLifetimeNs, hotCacheLifetimeMaxNs, hotCacheLifetimeHistogram,
+                                   now - victim.stamp);
+                }
+                FunctionCast(releaseMemory, originalMemoryRelease)(victim.memory);
+            }
+            if (fits) {
                 increment(hotCacheStores);
                 increment(hotCacheStoreBytes, size);
                 return true;
             }
-            IOSimpleLockUnlock(hotCacheLock);
-            auto* const evicted = evictHotCacheEntry();
-            if (evicted == nullptr) { break; }
-            FunctionCast(releaseMemory, originalMemoryRelease)(evicted);
         }
         recordHotCacheSkip(HotCacheSkipBudget);
         return false;
     }
 
     OSObject* takeHotCache(IOService* const accelerator, void* const shared, void* const resource, const UInt32 options,
-                           const UInt64 size, const BackingKind kind)
+                           const UInt64 size, const BackingKind kind, const UInt64 alignment)
     {
         if (!hotCacheEnabled || hotCacheLock == nullptr || kind != BackingKind::Texture || shared == nullptr) {
             return nullptr;
         }
+        // Empty is the common case on WindowServer workloads. A simultaneous
+        // insertion can wait for the next request. Always claim hits under lock.
         HotCacheEntry entry{};
-        IOSimpleLockLock(hotCacheLock);
-        for (auto& candidate : hotCache) {
-            if (candidate.memory == nullptr || candidate.shared != shared || candidate.size != size
-                || candidate.options != options)
-            {
-                continue;
+        if (__atomic_load_n(&hotCacheEntries, __ATOMIC_RELAXED) != 0) {
+            const auto task = getMember<void*>(shared, sharedTask);
+            IOSimpleLockLock(hotCacheLock);
+            for (auto& candidate : hotCache) {
+                if (candidate.memory == nullptr || candidate.shared != shared || candidate.task != task
+                    || candidate.size != size || candidate.options != options || candidate.alignment != alignment)
+                {
+                    continue;
+                }
+                entry          = candidate;
+                candidate      = {};
+                hotCacheBytes -= entry.size;
+                __atomic_sub_fetch(&hotCacheEntries, 1, __ATOMIC_RELAXED);
+                break;
             }
-            entry          = candidate;
-            candidate      = {};
-            hotCacheBytes -= entry.size;
-            break;
+            IOSimpleLockUnlock(hotCacheLock);
         }
-        IOSimpleLockUnlock(hotCacheLock);
+        // The native collector can unwire or prune an idle entry. Revalidate it
+        // outside the cache lock and take the normal factory path on any change.
+        bool mapped = false;
+        if (entry.memory != nullptr) {
+            auto* const cached = entry.memory;
+            if (getMember<IOService*>(cached, memoryAccelerator) != accelerator
+                || getMember<void*>(cached, memoryShared) != shared || getGPUTask(resource) != entry.task
+                || getMember<UInt64>(cached, memorySize) != size
+                || getMember<UInt32>(cached, memoryOptionsOffset) != options
+                || getMember<UInt32>(cached, sysMemoryAlignment) != alignment
+                || hotCacheSkipReason(cached, entry.task, mapped) >= 0)
+            {
+                increment(hotCacheEvictions);
+                increment(hotCacheEvictionBytes, entry.size);
+                FunctionCast(releaseMemory, originalMemoryRelease)(cached);
+                entry.memory = nullptr;
+            }
+        }
         if (entry.memory == nullptr) {
             increment(hotCacheMisses);
             increment(hotCacheMissBytes, size);
             return nullptr;
         }
 
-        auto* const memory                               = entry.memory;
-        __atomic_sub_fetch(&hotCacheEntries, 1, __ATOMIC_RELAXED);
-        const auto now = monotonicNs();
+        auto* const memory = entry.memory;
+        const auto  now    = monotonicNs();
         if (now > entry.stamp) {
             const auto age = now - entry.stamp;
             __atomic_add_fetch(&hotCacheHitAgeNs, age, __ATOMIC_RELAXED);
@@ -1197,17 +1253,13 @@ namespace
             recordHistogram(hotCacheHitAgeHistogram, X5000Memory::lifetimeBucket(age));
             recordLifetime(hotCacheLifetimeNs, hotCacheLifetimeMaxNs, hotCacheLifetimeHistogram, age);
         }
-        getMember<IOService*>(memory, memoryAccelerator) = accelerator;
-        getMember<void*>(memory, memoryResource)         = resource;
-        getMember<void*>(memory, memoryShared)           = shared;
-        getMember<UInt64>(memory, memorySize)            = size;
-        getMember<UInt32>(memory, memoryOptionsOffset)   = options;
-        getMember<void*>(memory, memoryAcceleratorRef)   = accelerator;
-        getMember<UInt32>(memory, memoryPoolState)       = 0;
-        getMember<UInt32>(memory, memoryField14)         = 0;
-        auto flags                                       = getMember<UInt32>(memory, memoryFlags);
-        flags                                  = (flags & 0xFFFF5FFD) | 0x2002 | (shared == nullptr ? 0x8000 : 0);
-        getMember<UInt32>(memory, memoryFlags) = flags;
+        // Transfer the cached reference. A retained orphan still owns its wire
+        // and PTEs, so never reset the wire count or manufacture wired flags.
+        getMember<void*>(memory, memoryResource) = resource;
+        if (mapped) {
+            increment(hotCacheMappedHits);
+            if (entry.medium) { increment(hotCacheMediumMappedHits); }
+        }
         increment(hotCacheHits);
         increment(hotCacheHitBytes, size);
         return memory;
@@ -1603,7 +1655,7 @@ namespace
 
     OSObject* newPageableBacking(IOService* const accelerator, void* const task, void* const shared,
                                  void* const resource, const UInt32 options, const UInt64 size, const bool unshared,
-                                 const BackingKind kind, const UInt64 alignment, OSObject* const cachedMemory = nullptr)
+                                 const BackingKind kind, const UInt64 alignment)
     {
         StageTimer createTimer(backingCreateNs, backingCreateMaxNs, backingCreateCount, backingCreateHistogram);
         __atomic_store_n(&umaLastSize, size, __ATOMIC_RELAXED);
@@ -1615,18 +1667,24 @@ namespace
             case BackingKind::Surface: increment(umaSurfaceRequestBytes, size); break;
             case BackingKind::Native : break;
         }
-        const bool large     = size > nativePoolLimit;
+        if (auto* const cached = takeHotCache(accelerator, shared, resource, options, size, kind, alignment)) {
+            // The exact-size backing is still registered and wired. A hit is
+            // a texture request, but does not allocate any new pool descriptors.
+            increment(textureAllocations);
+            return cached;
+        }
+        const bool large     = size > X5000Memory::nativePoolLimit;
         const bool wantsPool = pooledHandBack && (!large || largeBuckets);
         // newPoolDescriptors only serves requests made inside this scope; withOptions takes its pageable path
         // otherwise.
-        const bool pooled = cachedMemory == nullptr && wantsPool && enterScope(pooledScopes, accelerator);
+        const bool pooled = wantsPool && enterScope(pooledScopes, accelerator);
         if (large && pooled) { increment(poolLargeRequests); }
-        OSObject* memory = cachedMemory;
-        if (memory == nullptr) {
+        OSObject* memory;
+        {
             StageTimer factoryTimer(allocFactoryNs, allocFactoryMaxNs, allocFactoryCount, allocFactoryHistogram);
             memory = static_cast<OSObject*>(
-            reinterpret_cast<void* (*)(IOService*, void*, void*, void*, UInt32, UInt64, bool)>(
-                taUnifiedOriginalFactory)(accelerator, task, shared, resource, options, size, unshared));
+                reinterpret_cast<void* (*)(IOService*, void*, void*, void*, UInt32, UInt64, bool)>(
+                    taUnifiedOriginalFactory)(accelerator, task, shared, resource, options, size, unshared));
         }
         if (pooled) { leaveScope(pooledScopes, accelerator); }
         if (memory == nullptr) {
@@ -1655,40 +1713,18 @@ namespace
             increment(pooledAllocations);
             samplePool(ownedPool(accelerator));
         }
-        if (cachedMemory != nullptr) {
-            IOSimpleLockLock(backingLock);
-            auto* const backing = *findBacking(memory);
-            if (backing != nullptr) {
-                const auto oldSize    = backing->size;
-                backing->size         = getMember<UInt64>(memory, memorySize);
-                backing->residency    = residency;
-                backing->poolReturned = false;
-                if (backing->size > oldSize) { increment(liveBytes, backing->size - oldSize); }
-                else if (oldSize > backing->size) {
-                    __atomic_sub_fetch(&liveBytes, oldSize - backing->size, __ATOMIC_RELAXED);
-                }
-            }
-            IOSimpleLockUnlock(backingLock);
-            if (backing == nullptr) {
-                memory->release();
-                increment(allocationFailures);
-                return nullptr;
-            }
+        auto* const backing = static_cast<Backing*>(IOMalloc(sizeof(Backing)));
+        if (backing == nullptr) {
+            memory->release();
+            increment(allocationFailures);
+            return nullptr;
         }
-        else {
-            auto* const backing = static_cast<Backing*>(IOMalloc(sizeof(Backing)));
-            if (backing == nullptr) {
-                memory->release();
-                increment(allocationFailures);
-                return nullptr;
-            }
         IOSimpleLockLock(backingLock);
         auto& bucket = bucketFor(memory);
-        *backing     = {memory, bucket, getMember<UInt64>(memory, memorySize), residency};
+        *backing     = {memory, bucket, getMember<UInt64>(memory, memorySize), residency, kind};
         bucket       = backing;
         increment(liveBytes, backing->size);
         IOSimpleLockUnlock(backingLock);
-        }
         switch (kind) {
             case BackingKind::Buffer : increment(bufferAllocations); break;
             case BackingKind::Texture: increment(textureAllocations); break;
@@ -1718,9 +1754,7 @@ namespace
         }
 
         const auto alignment = resource != nullptr ? getMember<UInt64>(resource, allocationAlignment) : 0;
-        auto* const cached    = takeHotCache(accelerator, shared, resource, options, size, kind);
-        return newPageableBacking(accelerator, task, shared, resource, options, size, unshared, kind, alignment,
-                                  cached);
+        return newPageableBacking(accelerator, task, shared, resource, options, size, unshared, kind, alignment);
     }
 
     bool allocateData(void* const resource, void* const shared, const bool preferVideo, const UInt32 options)
@@ -1859,11 +1893,11 @@ namespace
             IOSimpleLockUnlock(backingLock);
             if (backing != nullptr) {
                 UInt64 mappings = 0;
-                while (backing->mappings != nullptr) {
-                    auto* const mapping = backing->mappings;
-                    backing->mappings   = mapping->next;
-                    IOFree(mapping, sizeof(TaskMapping));
-                    mappings++;
+                while (auto* const item = backing->mappings.head) {
+                    TaskMapping* toFree = nullptr;
+                    backing->mappings.remove(item->object, toFree);
+                    if (toFree) { IOFree(toFree, sizeof(TaskMapping)); }
+                    ++mappings;
                 }
                 mappingsRemoved(mappings);
                 IOFree(backing, sizeof(Backing));
@@ -2129,14 +2163,15 @@ namespace
                            const UInt64 length)
     {
         const auto original = FunctionCast(mapAtAddress, originalMapAt);
-        if (address == 0 || length == 0 || (getMember<UInt32>(memory, memoryFlags) & keptMappings) == 0) {
+        if (address == 0 || length == 0 || !ready() || (getMember<UInt32>(memory, memoryFlags) & keptMappings) == 0
+            || !isManaged(memory))
+        {
             return original(memory, task, options, address, length);
         }
         memory->retain();
-        const bool managed = isManaged(memory);
-        const SInt16 mappingsBefore = managed ? getMember<SInt16>(memory, memoryMappingCount) : 0;
+        const auto mappingsBefore = getMember<SInt16>(memory, memoryMappingCount);
         pruneOrphanedMappings(memory);
-        if (managed) { recordPrunedMappings(memory, mappingsBefore); }
+        recordPrunedMappings(memory, mappingsBefore);
         auto* const mapping = original(memory, task, options, address, length);
         memory->release();
         return mapping;
@@ -2147,10 +2182,23 @@ namespace
     {
         increment(mappingInitCalls);
         const auto result = FunctionCast(initMapping, originalMapInit)(mapping, accelerator, task, memory, options);
-        if (!result || !ownsAccelerator(accelerator) || !hasPerTaskPageTable(task) || !isManaged(memory)) {
+        if (!result || !mapping || !memory || !ownsAccelerator(accelerator) || !hasPerTaskPageTable(task)) {
             return result;
         }
 
+        IOSimpleLockLock(backingLock);
+        auto* const backing = *findBacking(memory);
+        const bool inlined  = backing && backing->mappings.add(mapping, task);
+        const bool overflow = backing && !inlined;
+        if (inlined) { mappingAdded(); }
+        IOSimpleLockUnlock(backingLock);
+        if (!overflow) {
+            if (inlined) { increment(mappingInline); }
+            return result;
+        }
+
+        // Never allocate while holding a spin lock. Look the backing up again
+        // after the allocation, without dereferencing the previous pointer.
         auto* const entry = static_cast<TaskMapping*>(IOMalloc(sizeof(TaskMapping)));
         if (entry == nullptr) {
             increment(mappingTrackingFailures);
@@ -2158,11 +2206,9 @@ namespace
         }
         bool tracked = false;
         IOSimpleLockLock(backingLock);
-        if (auto* const backing = *findBacking(memory); backing != nullptr) {
-            *entry            = {mapping, task, backing->mappings};
-            backing->mappings = entry;
-            tracked           = true;
-            mappingAdded();
+        if (auto* const current = *findBacking(memory)) {
+            tracked = current->mappings.add(mapping, task, entry);
+            if (tracked) { mappingAdded(); }
         }
         IOSimpleLockUnlock(backingLock);
         if (!tracked) { IOFree(entry, sizeof(TaskMapping)); }
@@ -2172,20 +2218,19 @@ namespace
     void freeMapping(void* const mapping)
     {
         increment(mappingFreeCalls);
-        TaskMapping* entry = nullptr;
+        TaskMapping* toFree = nullptr;
+        bool         removed = false;
         if (ready()) {
             IOSimpleLockLock(backingLock);
             if (auto* const backing = *findBacking(getMember<void*>(mapping, mappingMemory))) {
-                auto** const link = findMapping(*backing, mapping);
-                entry             = *link;
-                if (entry != nullptr) { *link = entry->next; }
+                removed = backing->mappings.remove(mapping, toFree);
             }
             IOSimpleLockUnlock(backingLock);
         }
-        if (entry != nullptr) {
+        if (removed) {
             increment(mappingTrackedFrees);
             mappingsRemoved(1);
-            IOFree(entry, sizeof(TaskMapping));
+            if (toFree) { IOFree(toFree, sizeof(TaskMapping)); }
         }
         FunctionCast(freeMapping, originalMapFree)(mapping);
     }
@@ -2193,7 +2238,9 @@ namespace
     bool releaseMappingPTE(void* const mapping)
     {
         StageTimer timer(mappingReleaseNs, mappingReleaseMaxNs, mappingReleaseCount, mappingReleaseHistogram);
-        const auto result = FunctionCast(releaseMappingPTE, originalReleasePTE)(mapping);
+        const auto original = FunctionCast(releaseMappingPTE, originalReleasePTE);
+        const auto result   = unmapPTEReady && ready() ? releaseScope.run(current_thread(), mapping, original)
+                                                      : original(mapping);
         if (!result || !ready()) { return result; }
         if (__atomic_load_n(&pruneOwner, __ATOMIC_ACQUIRE) == current_thread() && pruneMachine != nullptr
             && getMember<IOService*>(mapping, mappingAccelerator) == pruneAccelerator)
@@ -2210,9 +2257,9 @@ namespace
 
         IOSimpleLockLock(backingLock);
         if (auto* const backing = *findBacking(getMember<void*>(mapping, mappingMemory))) {
-            if (auto* const entry = *findMapping(*backing, mapping); entry != nullptr && entry->committed) {
-                entry->releasedAt = backing->evictionEpoch;
-                entry->committed  = false;
+            if (auto* const entry = backing->mappings.find(mapping); entry != nullptr && entry->range.committed()) {
+                entry->releasedAt    = backing->evictionEpoch;
+                entry->range.context = nullptr;
                 increment(mappingOrphaned);
             }
         }
@@ -2232,26 +2279,23 @@ namespace
         IOSimpleLockLock(backingLock);
         if (auto* const backing = *findBacking(getMember<void*>(mapping, mappingMemory))) {
             increment(taskCommits);
-            if (auto* const entry = *findMapping(*backing, mapping); entry != nullptr && address != 0) {
-                if (entry->address == 0) {
+            if (auto* const entry = backing->mappings.find(mapping); entry != nullptr && address != 0) {
+                const auto& range = entry->range;
+                if (range.address == 0) {
                     increment(mappingNewAddresses);
                 }
-                else if (entry->task != task || entry->address != address) {
+                else if (entry->task != task || range.address != address) {
                     increment(mappingAddressChanges);
                 }
-                else if (!entry->committed) {
+                else if (!range.committed()) {
                     increment(mappingRecommits);
+                    if (entry->releasedAt != backing->evictionEpoch && backing->residency == Residency::Wired) {
+                        increment(sameAddressRecommits);
+                        if (hasOtherTask(*backing, *entry)) { increment(sharedAddressRecommits); }
+                    }
                 }
-                if (entry->address != 0 && entry->task == task && entry->address == address && !entry->committed
-                    && entry->releasedAt != backing->evictionEpoch && backing->residency == Residency::Wired)
-                {
-                    increment(sameAddressRecommits);
-                    if (hasOtherTask(*backing, *entry)) { increment(sharedAddressRecommits); }
-                }
-                entry->address   = address;
-                entry->task      = task;
-                entry->size      = backing->size;
-                entry->committed = true;
+                entry->task  = task;
+                entry->range = {getMember<void*>(task, taskPageTable), address, backing->size};
             }
         }
         IOSimpleLockUnlock(backingLock);
@@ -2313,7 +2357,7 @@ namespace
     mach_vm_address_t originalMapVMPT{0};
     mach_vm_address_t originalMapVA{0};
     mach_vm_address_t originalUnmapVA{0};
-    bool              unmapPTEReady{false};
+    mach_vm_address_t originalEndDMAUpdate{0};
     bool              unmapCoalesceRequested{false};
     mach_vm_address_t originalPoolReserve{0};
     mach_vm_address_t originalPoolSubmit{0};
@@ -2325,6 +2369,14 @@ namespace
     UInt64            pte64KPages{0};
 
     bool ownsPTEBatch() { return __atomic_load_n(&pteOwner, __ATOMIC_ACQUIRE) == current_thread(); }
+
+    // These counters have a single writer between claiming pteOwner and releasing
+    // it. Keep atomic visibility for sysctl without a locked RMW for each packet.
+    void accountPTE(UInt64& counter, const UInt64 amount = 1)
+    {
+        const auto previous = __atomic_load_n(&counter, __ATOMIC_RELAXED);
+        __atomic_store_n(&counter, previous + amount, __ATOMIC_RELAXED);
+    }
 
     void writePTEsNative(void* const context, const UInt64 entry, const UInt64 count, const UInt64 addr,
                          const UInt64 flags, const UInt64 step)
@@ -2338,35 +2390,23 @@ namespace
     void flushPTEBatch()
     {
         if (pteBatch.count == 0) { return; }
-        const auto count               = pteBatch.count;
-        // Count complete 64 KiB groups that a fragmented PTE could cover: the PTE index and the physical base must
-        // both be 64 KiB aligned and the physical pages must be consecutive. This is diagnostic only; the entries
-        // below are still written as 4 KiB pages.
-        for (UInt32 i = 0; i < count;) {
-            if (pteBatch.unmap) { break; }
-            const UInt64 entry   = pteBatch.firstEntry + 8ULL * i;
-            const UInt64 address = pteBatch.addresses[i];
-            if ((entry & 0x7F) == 0 && (address & 0xFFFF) == 0) {
-                UInt32 end = i + 1;
-                while (end < count && pteBatch.addresses[end] == address + PAGE_SIZE * (end - i)) { end++; }
-                if (end - i >= 16) {
-                    increment(pte64KRuns);
-                    increment(pte64KPages, (end - i) & ~15U);
-                    i = end;
-                    continue;
-                }
-            }
-            i++;
-        }
+        const auto count = pteBatch.count;
         if (pteBatch.unmap) {
             updateMaximum(pteUnmapBatchPeak, count);
-            if (count == pteBatchMax) { increment(pteUnmapBatchesFull); }
-            recordHistogram(pteUnmapBatchSizeHistogram, X5000Memory::batchBucket(count));
+            if (count == pteBatchMax) { accountPTE(pteUnmapBatchesFull); }
+            accountPTE(pteUnmapBatchSizeHistogram[X5000Memory::batchBucket(count)]);
         }
         else {
+            if (count >= 16) {
+                const auto groups = X5000Memory::contiguousGroups(pteBatch.firstEntry, pteBatch.addresses, count);
+                if (groups.runs != 0) {
+                    accountPTE(pte64KRuns, groups.runs);
+                    accountPTE(pte64KPages, groups.pages);
+                }
+            }
             updateMaximum(pteBatchPeak, count);
-            if (count == pteBatchMax) { increment(pteBatchesFull); }
-            recordHistogram(pteBatchSizeHistogram, X5000Memory::batchBucket(count));
+            if (count == pteBatchMax) { accountPTE(pteBatchesFull); }
+            accountPTE(pteBatchSizeHistogram[X5000Memory::batchBucket(count)]);
         }
         pteBatch.count                 = 0;
         using Reserve                  = UInt32* (*)(void*, UInt32);
@@ -2391,15 +2431,15 @@ namespace
             out[5 + 2 * i]   = static_cast<UInt32>(value >> 32);
         }
         poolCommit(pteBatch.pool, out + dwords);
-        increment(pteBatches);
-        increment(pteBatchedEntries, count);
+        accountPTE(pteBatches);
+        accountPTE(pteBatchedEntries, count);
         if (pteBatch.unmap) {
-            increment(pteUnmapBatches);
-            increment(pteUnmapEntries, count);
+            accountPTE(pteUnmapBatches);
+            accountPTE(pteUnmapEntries, count);
         }
         else {
-            increment(pteMapBatches);
-            increment(pteMapEntries, count);
+            accountPTE(pteMapBatches);
+            accountPTE(pteMapEntries, count);
         }
     }
 
@@ -2429,8 +2469,8 @@ namespace
             return;
         }
         flushPTEBatch();
-        increment(pteDirectWrites);
-        increment(pteDirectEntries, count);
+        accountPTE(pteDirectWrites);
+        accountPTE(pteDirectEntries, count);
         writePTEsNative(context, entry, count, addr, flags, step);
     }
 
@@ -2472,7 +2512,7 @@ namespace
         thread_t   expected = nullptr;
         const bool available = unmapPTEReady && poolCommit != nullptr;
         if (!available) { increment(unmapVaUnavailableSkips); }
-        const bool managed = available && managedUnmapRange(va, length);
+        const bool managed = available && managedUnmapRange(context, va, length);
         if (available && !managed) { increment(unmapVaRangeSkips); }
         if (managed) { increment(unmapVaManagedCalls); }
         const bool owner = managed
@@ -2520,6 +2560,16 @@ namespace
     {
         if (ownsPTEBatch() && pteBatch.count != 0 && pteBatch.pool == pool) { flushPTEBatch(); }
         FunctionCast(submitPoolHook, originalPoolSubmit)(pool, stamp);
+    }
+
+    // AMDHWVMContext::endDMAUpdates: commit any coalesced run before the native unmap path submits
+    // its command buffer. The wrapper's post-return flush is too late for the final buffer.
+    void endDMAUpdatesHook(void* const context, const bool submit)
+    {
+        if (ownsPTEBatch() && pteBatch.unmap && pteBatch.context == context && pteBatch.count != 0) {
+            flushPTEBatch();
+        }
+        FunctionCast(endDMAUpdatesHook, originalEndDMAUpdate)(context, submit);
     }
 
     SYSCTL_NODE(_debug, OID_AUTO, turboapu_uma, CTLFLAG_RD | CTLFLAG_LOCKED, nullptr, "X5000 unified memory");
@@ -2591,6 +2641,7 @@ namespace
     UMA_COUNTER(mapping_tracking_failures, mappingTrackingFailures, "Failed primary mapping records");
     UMA_COUNTER(mapping_init_calls, mappingInitCalls, "Native mapping init calls observed");
     UMA_COUNTER(mapping_tracked_total, mappingTrackedTotal, "Managed mapping records created");
+    UMA_COUNTER(mapping_inline, mappingInline, "Mapping records served by the embedded backing slot");
     UMA_COUNTER(mapping_tracked_live, mappingTrackedLive, "Managed mapping records currently tracked");
     UMA_COUNTER(mapping_tracked_peak, mappingTrackedPeak, "Peak managed mapping records tracked");
     UMA_COUNTER(mapping_free_calls, mappingFreeCalls, "Native mapping free calls observed");
@@ -2676,6 +2727,9 @@ namespace
     UMA_COUNTER(hot_cache_bytes, hotCacheBytes, "Bytes currently held by the hot backing cache");
     UMA_COUNTER(hot_cache_peak_bytes, hotCachePeakBytes, "Peak bytes held by the hot backing cache");
     UMA_COUNTER(hot_cache_hits, hotCacheHits, "Unified backings reused from the hot cache");
+    UMA_COUNTER(hot_cache_mapped_hits, hotCacheMappedHits, "Hot cache hits with a committed same-task orphan");
+    UMA_COUNTER(hot_cache_medium_mapped_hits, hotCacheMediumMappedHits,
+                "Same-task mapped texture hits over 4 MiB through 24 MiB");
     UMA_COUNTER(hot_cache_misses, hotCacheMisses, "Hot cache lookups that found no matching backing");
     UMA_COUNTER(hot_cache_stores, hotCacheStores, "Unified backings retained by the hot cache");
     UMA_COUNTER(hot_cache_evictions, hotCacheEvictions, "Hot cache entries evicted to make room");
@@ -2821,6 +2875,9 @@ namespace
     void activate()
     {
         if (!ioReady || !amdReady || ready()) { return; }
+        // Both images are ready. A partial set of mapping hooks can leave stale
+        // registry entries, so never retain a mapping in that configuration.
+        mappedCacheVerified = mappedCacheVerified && mappingRoutesVerified && hotCacheEnabled;
         struct sysctl_oid* const controls[] = {
             &sysctl__debug_turboapu_uma,
             &sysctl__debug_turboapu_uma_active,
@@ -2841,6 +2898,7 @@ namespace
             &sysctl__debug_turboapu_uma_mapping_tracking_failures,
             &sysctl__debug_turboapu_uma_mapping_init_calls,
             &sysctl__debug_turboapu_uma_mapping_tracked_total,
+            &sysctl__debug_turboapu_uma_mapping_inline,
             &sysctl__debug_turboapu_uma_mapping_tracked_live,
             &sysctl__debug_turboapu_uma_mapping_tracked_peak,
             &sysctl__debug_turboapu_uma_mapping_free_calls,
@@ -2910,6 +2968,8 @@ namespace
             &sysctl__debug_turboapu_uma_hot_cache_bytes,
             &sysctl__debug_turboapu_uma_hot_cache_peak_bytes,
             &sysctl__debug_turboapu_uma_hot_cache_hits,
+            &sysctl__debug_turboapu_uma_hot_cache_mapped_hits,
+            &sysctl__debug_turboapu_uma_hot_cache_medium_mapped_hits,
             &sysctl__debug_turboapu_uma_hot_cache_misses,
             &sysctl__debug_turboapu_uma_hot_cache_stores,
             &sysctl__debug_turboapu_uma_hot_cache_evictions,
@@ -3053,7 +3113,8 @@ namespace
         gpu->setProperty("TurboAPUUnifiedMemoryNativeSmallBudgetMiB", nativeSmallBudgetMiB);
         gpu->setProperty("TurboAPUUnifiedMemoryUnmapCoalescing", unmapPTEReady);
         gpu->setProperty("TurboAPUUnifiedMemoryHotCache", hotCacheEnabled);
-        gpu->setProperty("TurboAPUUnifiedMemoryHotCacheBudgetMiB", hotCacheBudgetMiB);
+        gpu->setProperty("TurboAPUUnifiedMemoryMappedCache", ready() && mappedCacheVerified);
+        gpu->setProperty("TurboAPUUnifiedMemoryHotCacheBudgetMiB", hotCacheEnabled ? hotCacheBudgetMiB : 0U);
     }
 
     UInt32* poolWiredTable{nullptr};
@@ -3075,7 +3136,9 @@ namespace
 
     void disablePooledPath(const char* const reason)
     {
-        pooledHandBack = false;
+        pooledHandBack      = false;
+        hotCacheEnabled     = false;
+        hotCacheBudgetBytes = 0;
         if (largeBuckets) {
             largeBuckets = false;
             restoreNativePoolBuckets();
@@ -3210,6 +3273,26 @@ namespace
             }
         }
         return result;
+    }
+
+    // Optional evidence for reusing one idle mapping. Verify the native
+    // orphan count, the flag tested by prune, and the wire-count accessors.
+    bool mappedCacheABI(const Image& image, const mach_vm_address_t release, const mach_vm_address_t prune)
+    {
+        const auto check = image.resolve(checkOrphanSymbol);
+        const auto inc   = image.resolve(incrementWireSymbol);
+        const auto dec   = image.resolve(decrementWireSymbol);
+        constexpr UInt8 orphanCount[] = {0x48, 0x0F, 0xBF, 0x47, memoryMappingCount};
+        constexpr UInt8 arrayLoad[]   = {0x48, 0x8B, 0x4F, memoryMappings};
+        constexpr UInt8 orphanBit[]   = {0x0F, 0xBA, 0x66, mappingFlags, 0x03, 0x83, 0xD3, 0};
+        constexpr UInt8 retainTest[]  = {0xFF, 0x50, 0x18, 0x39, 0xD8, 0x0F, 0x94, 0xC0};
+        constexpr UInt8 pruneBit[]    = {0x41, 0xF6, 0x46, mappingFlags, mappingOrphanedBit};
+        constexpr UInt8 wireInc[]     = {0xFF, 0x47, memoryWireCount, 0x5D, 0xC3};
+        constexpr UInt8 wireDec[]     = {0xFF, 0x4F, memoryWireCount, 0x75};
+        return check != 0 && inc != 0 && dec != 0 && image.findCall(release, 0x80, check) != 0
+               && image.find(check, 0x40, orphanCount) && image.find(check, 0x40, arrayLoad)
+               && image.find(check, 0x40, orphanBit) && image.find(check, 0x40, retainTest)
+               && image.find(prune, 0x50, pruneBit) && image.find(inc, 0x10, wireInc) && image.find(dec, 0x18, wireDec);
     }
 
     bool installIOAccel(const Image& image)
@@ -3380,6 +3463,7 @@ namespace
                 pooledHandBack = largeBuckets;
             }
         }
+        mappedCacheVerified = largeBuckets && pooledHandBack && mappedCacheABI(image, memoryRelease, prune);
         SYSLOG("TurboAPU", "UnifiedMemory: Pooled hand-back %s, buffer pool buckets %s", pooledHandBack ? "on" : "off",
                largeBuckets ? "large" : "native");
         taUnifiedPrimaryNative = primaryNext;
@@ -3436,8 +3520,9 @@ namespace
             if (hotCacheBudgetBytes != 0) {
                 const auto                  releaseHead = image.head(memoryReleaseSymbol);
                 KernelPatcher::RouteRequest releaseRoute{memoryReleaseSymbol, releaseMemory, originalMemoryRelease};
-                hotCacheEnabled = memoryRelease != 0 && image.install(&releaseRoute, 1) && originalMemoryRelease != 0
-                                  && Image::patched(releaseHead);
+                // releaseShared must be routed to flush the task's cache before teardown.
+                hotCacheEnabled = pooledHandBack && memoryRelease != 0 && image.install(&releaseRoute, 1)
+                                  && originalMemoryRelease != 0 && Image::patched(releaseHead);
                 if (!hotCacheEnabled) {
                     hotCacheBudgetBytes = 0;
                     SYSLOG("TurboAPU", "UnifiedMemory: Hot backing cache unavailable");
@@ -3475,6 +3560,7 @@ namespace
         acceleratorClass                        = reinterpret_cast<const OSMetaClass*>(accelerator);
         sysMemoryClass                          = reinterpret_cast<const OSMetaClass*>(sysMemory);
         getAllocationParameters                 = FunctionCast(getAllocationParameters, parameters);
+        const EntryHead mappingHeads[] = {image.head(mapInitSymbol), image.head(mapFreeSymbol), image.head(commitSymbol)};
         const auto                  releaseHead = image.head(releasePTESymbol);
         KernelPatcher::RouteRequest routes[]    = {
             {flipSymbol, getFlip, originalFlip},
@@ -3485,6 +3571,8 @@ namespace
         };
         if (!image.install(routes, arrsize(routes))) { return false; }
         releasePTERouted = Image::patched(releaseHead) && originalReleasePTE != 0;
+        mappingRoutesVerified = releasePTERouted && originalMapInit != 0 && originalMapFree != 0 && originalCommit != 0;
+        for (const auto& head : mappingHeads) { mappingRoutesVerified = mappingRoutesVerified && Image::patched(head); }
 
         // Optional: page-table write coalescing. A failure leaves it unavailable and changes nothing else.
         const auto      commitFn   = image.resolve(poolCommitSymbol);
@@ -3521,12 +3609,17 @@ namespace
             poolCommit = nullptr;
             SYSLOG("TurboAPU", "UnifiedMemory: Page-table write coalescing unavailable");
         }
-        if (pteReady && unmapCoalesceRequested) {
-            const auto                  unmap     = image.resolve(unmapVASymbol);
-            const auto                  unmapHead = image.head(unmapVASymbol);
-            KernelPatcher::RouteRequest unmapRoute{unmapVASymbol, unmapVA, originalUnmapVA};
-            unmapPTEReady =
-                unmap != 0 && image.install(&unmapRoute, 1) && originalUnmapVA != 0 && Image::patched(unmapHead);
+        if (pteReady && mappingRoutesVerified && unmapCoalesceRequested) {
+            const auto unmapHead  = image.head(unmapVASymbol);
+            const auto endDMAHead = image.head(endDMAUpdatesSymbol);
+            // Verify the submission boundary before installing either hook.
+            if (image.findCall(unmapHead.address, 0x180, endDMAHead.address) != 0) {
+                KernelPatcher::RouteRequest endRoute{endDMAUpdatesSymbol, endDMAUpdatesHook, originalEndDMAUpdate};
+                KernelPatcher::RouteRequest unmapRoute{unmapVASymbol, unmapVA, originalUnmapVA};
+                unmapPTEReady = image.install(&endRoute, 1) && originalEndDMAUpdate != 0
+                                && Image::patched(endDMAHead) && image.install(&unmapRoute, 1)
+                                && originalUnmapVA != 0 && Image::patched(unmapHead);
+            }
             SYSLOG("TurboAPU", "UnifiedMemory: Page-table release coalescing %s", unmapPTEReady ? "on" : "unavailable");
         }
         if (!releasePTERouted && pooledHandBack) {

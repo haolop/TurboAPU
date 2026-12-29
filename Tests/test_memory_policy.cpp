@@ -95,6 +95,238 @@ void testResidency()
     assert(updateResidency(Residency::Evicted, false).state == Residency::Evicted);
 }
 
+void testRegistryHash()
+{
+    // Page-aligned objects and objects at the same offset within each page
+    // must not all land in one chain.
+    for (uintptr_t offset : {0U, 0x200U, 0x800U}) {
+        bool seen[256]{};
+        for (uintptr_t i = 0; i < 256; ++i) {
+            const auto bucket = registryHash(0x100000 + i * page + offset) % 256;
+            assert(!seen[bucket]);
+            seen[bucket] = true;
+        }
+    }
+}
+
+void testUnmapRange()
+{
+    int a{}, b{};
+    UnmapRange range{&a, 2 * page, 4 * page};
+    assert(range.committed() && range.contains(&a, 2 * page, 4 * page));
+    assert(range.contains(&a, 5 * page, page));
+    assert(!range.contains(&b, 2 * page, 4 * page));
+    assert(!range.contains(nullptr, 2 * page, page));
+    assert(!range.contains(&a, 2 * page, 0));
+    assert(!range.contains(&a, page, page));
+    assert(!range.contains(&a, 5 * page, page + 1));
+    assert(!range.contains(&a, 6 * page, 1));
+    assert(!range.contains(&a, 2 * page, UINT64_MAX));
+    assert(!range.contains(&a, UINT64_MAX, 2));
+    range.context = nullptr;
+    assert(!range.committed() && !range.contains(&a, 2 * page, page));
+    assert(range.address == 2 * page);
+    range = {&b, 0, page};
+    assert(!range.contains(&b, 0, page));
+    range = {&a, UINT64_MAX - page + 1, page};
+    assert(range.contains(&a, UINT64_MAX, 1));
+    range.size++;
+    assert(!range.contains(&a, UINT64_MAX, 1));
+}
+
+void testMappingList()
+{
+    int a{}, b{}, c{}, first{}, second{};
+    MappingList list;
+    TaskMapping extra1, extra2;
+    TaskMapping* released = nullptr;
+    assert(!list.find(&a) && !list.remove(&a, released) && !released);
+    assert(list.add(&a, &first));
+    assert(list.head == &list.local && list.find(&a)->task == &first);
+    list.head->range = {&first, page, 2 * page};
+    list.head->releasedAt = 9;
+    assert(!list.add(&b, &second) && !list.find(&b));
+    assert(list.add(&b, &second, &extra1));
+    assert(list.add(&c, &first, &extra2));
+    assert(list.find(&b) == &extra1 && list.find(&c) == &extra2);
+    assert(list.remove(&a, released) && !released && !list.find(&a));
+    assert(list.add(&a, &second));
+    assert(list.find(&a) == &list.local && list.local.task == &second);
+    assert(!list.local.range.committed() && !list.local.range.address && list.local.releasedAt == 0);
+    assert(list.remove(&c, released) && released == &extra2);
+    assert(list.remove(&a, released) && !released);
+    assert(list.remove(&b, released) && released == &extra1);
+    assert(!list.remove(&b, released) && !released && !list.head);
+
+    // Free the backing with both kinds of records still present.
+    assert(list.add(&a, &first) && list.add(&b, &second, &extra1));
+    unsigned removed = 0, heap = 0;
+    while (auto* item = list.head) {
+        assert(list.remove(item->object, released));
+        ++removed;
+        if (released) { ++heap; }
+    }
+    assert(removed == 2 && heap == 1 && !list.local.object);
+}
+
+void testHotTextureOwnership()
+{
+    // Enumerate inconsistent native counts, missing tracking, active mappings
+    // and mismatched tasks. There are only two usable ownership states.
+    for (uint32_t retains = 0; retains <= 3; ++retains) {
+        for (int32_t maps = -1; maps <= 2; ++maps) {
+            for (uint32_t wires = 0; wires <= 2; ++wires) {
+                for (int bits = 0; bits < 8; ++bits) {
+                    HotTextureState state{retains, maps, wires, bool(bits & 1), bool(bits & 2), bool(bits & 4)};
+                    const bool idle = retains == 1 && maps == 0 && wires == 0 && !state.tracked;
+                    const bool orphan = retains == 2 && maps == 1 && wires == 1 && bits == 7;
+                    assert(reusableTexture(state) == (idle || orphan));
+                }
+            }
+        }
+    }
+}
+
+void testMappedCacheAdmission()
+{
+    assert(!cacheableMappingSize(4 * MiB));
+    assert(cacheableMappingSize(4 * MiB + page));
+    assert(cacheableMappingSize(1920 * 1080 * 4));
+    assert(cacheableMappingSize(2560 * 1440 * 4));
+    assert(cacheableMappingSize(nativePoolLimit));
+    assert(cacheableMappingSize(nativePoolLimit + page));
+    assert(cacheableMappingSize(96 * MiB));
+    assert(!cacheableMappingSize(96 * MiB + page));
+
+    struct Entry {
+        void*    memory;
+        uint64_t size;
+        uint64_t stamp;
+        bool     medium;
+    };
+    int keys[9]{};
+    Entry items[8]{};
+    const auto select = [&](uint64_t size, bool medium) {
+        uint64_t used = 0;
+        for (const auto& item : items) { used += item.size; }
+        return chooseCacheSlot(items, &keys[8], size, medium, used, 256 * MiB);
+    };
+    // A full cache of 4K entries cannot be displaced by a smaller fallback.
+    for (size_t i = 0; i < 8; ++i) { items[i] = {&keys[i], 32 * MiB, i, false}; }
+    assert(select(16 * MiB, true).index == 8);
+    assert(select(32 * MiB, false).index == 0);
+    assert(chooseCacheSlot(items, &keys[3], 32 * MiB, false, 256 * MiB, 256 * MiB).duplicate);
+    items[7] = {};
+    assert(select(16 * MiB, true).index == 7);
+    items[7] = {&keys[7], 16 * MiB, 9, true};
+    items[6] = {&keys[6], 8 * MiB, 8, true};
+    items[5] = {};
+    // The third slot can use the last byte of the 48 MiB class budget.
+    assert(select(24 * MiB, true).index == 5);
+    assert(select(32 * MiB, false).index == 5);
+    items[5] = {&keys[5], 24 * MiB, 10, true};
+    items[4] = {};
+    // There is an empty slot and global headroom. A single victim still
+    // has to free enough class bytes. Prefer the oldest sufficient victim.
+    assert(select(8 * MiB, true).index == 6);
+    assert(select(8 * MiB + page, true).index == 7);
+    assert(select(24 * MiB, true).index == 5);
+    items[5].size = 8 * MiB;
+    assert(select(8 * MiB, true).index == 6); // no fourth slot, even at 40 MiB
+    items[5].size = 16 * MiB;
+    items[6].size = 16 * MiB;
+    assert(select(24 * MiB, true).index == 8); // would need two victims
+    items[6].size = 8 * MiB;
+    items[4] = {&keys[4], 32 * MiB, 4, false};
+    items[5] = {&keys[5], 72 * MiB, 10, false};
+    // At 256 MiB, only the larger medium entry can make room for 16 MiB.
+    assert(select(16 * MiB, true).index == 7);
+    assert(select(24 * MiB, true).index == 8);
+    assert(select(64 * MiB, false).index == 6);
+    assert(!select(64 * MiB, false).duplicate);
+}
+
+void testMixedTextureRotation()
+{
+    // Request sizes measured by the Metal probe, including driver padding.
+    constexpr uint64_t sizes[] = {8847360, 15728640, 24576000, 33423360};
+    constexpr unsigned order[] = {0, 1, 3, 2, 0, 3, 1, 2, 3};
+    static_assert(sizes[0] + sizes[1] + sizes[2] <= mediumMappedBudget);
+    struct Entry {
+        void*    memory;
+        uint64_t size, stamp;
+        bool     medium;
+    };
+    int keys[4]{};
+    Entry items[8]{};
+    uint64_t used = 0, tick = 0;
+    unsigned misses[4]{};
+    for (unsigned round = 0; round < 60; ++round) {
+        for (auto id : order) {
+            bool hit = false;
+            for (auto& item : items) {
+                if (item.memory == &keys[id]) {
+                    used -= item.size;
+                    item = {};
+                    hit = true;
+                    break;
+                }
+            }
+            if (!hit) { ++misses[id]; }
+            const bool medium = sizes[id] <= nativePoolLimit;
+            const auto slot = chooseCacheSlot(items, &keys[id], sizes[id], medium, used, 256 * MiB);
+            assert(!slot.duplicate && slot.index < 8 && !items[slot.index].memory);
+            items[slot.index] = {&keys[id], sizes[id], ++tick, medium};
+            used += sizes[id];
+        }
+    }
+    for (auto count : misses) { assert(count == 1); }
+}
+
+void testReleaseScope()
+{
+    ReleaseScope<int*> scope;
+    int thread{}, peer{}, first{}, second{};
+    assert(scope.current(&thread) == nullptr);
+    unsigned calls = 0;
+    const auto ok = scope.run(&thread, &first, [&](void* object) {
+        ++calls;
+        assert(object == &first && scope.current(&thread) == &first);
+        assert(scope.current(&peer) == nullptr);
+        assert(!scope.run(&peer, &second, [&](void* nested) {
+            ++calls;
+            assert(nested == &second && scope.current(&peer) == nullptr);
+            return false;
+        }));
+        assert(scope.run(&thread, &second, [&](void* nested) {
+            ++calls;
+            return nested == &second && scope.current(&thread) == &second;
+        }));
+        assert(scope.current(&thread) == &first);
+        return false;
+    });
+    assert(!ok && calls == 3 && scope.current(&thread) == nullptr);
+    assert(scope.run(&peer, &second, [&](void*) { return scope.current(&peer) == &second; }));
+    assert(scope.current(&peer) == nullptr);
+}
+
+void testContiguousGroups()
+{
+    uint64_t addresses[256]{};
+    for (size_t i = 0; i < 256; ++i) { addresses[i] = MiB + i * page; }
+    auto groups = contiguousGroups(0, addresses, 256);
+    assert(groups.runs == 1 && groups.pages == 256);
+    assert(contiguousGroups(0, addresses, 15).pages == 0);
+    assert(contiguousGroups(0, addresses, 31).pages == 16);
+    assert(contiguousGroups(8, addresses, 32).pages == 0);
+    assert(contiguousGroups(8, addresses + 1, 31).pages == 16);
+    addresses[19] += page;
+    groups = contiguousGroups(0, addresses, 64);
+    assert(groups.runs == 2 && groups.pages == 48);
+    for (size_t i = 0; i < 256; ++i) { addresses[i] = 2 * MiB - i * page; }
+    assert(contiguousGroups(0, addresses, 256).runs == 0);
+}
+
 void testBudgets()
 {
     assert(validAlignment(page, page) && validAlignment(2 * page, page));
@@ -142,6 +374,20 @@ void testCarveOuts()
 
 void testPoolBuckets()
 {
+    // Model OS-visible physical memory after a firmware carve-out, including
+    // configurations just below and exactly on the 12 GiB / 4 GiB gates.
+    for (const unsigned ram : {0U, 4U, 8U, 12U, 16U, 24U, 32U, 48U, 64U, 96U, 128U}) {
+        for (const unsigned reserved : {0U, 512U, 1024U, 2048U, 3072U, 4096U, 8192U}) {
+            if (reserved > ram * 1024) { continue; }
+            const auto visible = (ram * 1024 - reserved) * MiB;
+            for (const unsigned budget : {0U, 2048U, 4095U, 4096U, 8192U, 32768U}) {
+                const bool expected = visible >= 12 * GiB && (budget == 0 || budget >= 4096);
+                assert(largePoolBuckets(visible, budget) == expected);
+            }
+        }
+    }
+    assert(!largePoolBuckets(12 * GiB - page, 0));
+    assert(largePoolBuckets(12 * GiB, 4096));
     assert(!largePoolBuckets(0, 0));
     assert(!largePoolBuckets(8 * GiB, 0));
     assert(!largePoolBuckets(8 * GiB - 512 * MiB, 0));
@@ -195,6 +441,14 @@ int main()
     testPlacement();
     testNativeSmall();
     testResidency();
+    testRegistryHash();
+    testUnmapRange();
+    testMappingList();
+    testHotTextureOwnership();
+    testMappedCacheAdmission();
+    testMixedTextureRotation();
+    testReleaseScope();
+    testContiguousGroups();
     testBudgets();
     testCarveOuts();
     testPoolBuckets();

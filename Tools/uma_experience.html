@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; media-src 'self' file:">
+<title>TurboAPU · 滚动测试</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f3f6f8;color:#15364b;font:14px/1.45 system-ui}
+aside{position:fixed;top:0;bottom:0;width:42%;background:#0c2d3c;color:#fff;padding:22px}
+video{display:block;width:100%;aspect-ratio:16/9;border-radius:8px;background:#245069;margin:18px 0}
+small{letter-spacing:.12em;color:#99e9ca}h1{font-size:22px;font-weight:600;margin:8px 0}
+main{margin-left:42%;padding:14px}article{display:flex;align-items:center;gap:16px;padding:12px;background:white;margin-bottom:12px;border-radius:10px;box-shadow:0 2px 8px #1940610d}
+span{display:block;background:linear-gradient(125deg,hsl(var(--h),55%,38%),hsl(calc(var(--h) + 65),66%,79%));width:86px;height:69px;border-radius:7px}
+p{margin:4px 0;color:#567384;font-variant-numeric:tabular-nums}
+</style>
+<aside><small>TURBOAPU　/　WEBKIT</small><h1>滚动流畅度测试</h1><video muted playsinline preload="auto" src="h264.mp4"></video><div id="label">静态页面</div></aside>
+<main></main>
+<script>
+const feed = document.querySelector('main'), video = document.querySelector('video');
+for (let i=0; i<72; ++i) {
+    const item=document.createElement('article');
+    item.innerHTML='<span style="--h:'+(144+13*i)%360+'"></span><div><b>色彩样本 '+String(i+1).padStart(2,'0')+'</b><p>本地滚动测试页面</p></div>';
+    feed.appendChild(item);
+}
+const frame=()=>new Promise(resolve=>requestAnimationFrame(resolve));
+async function testScroll(play) {
+    video.pause();
+    scrollTo(0,0);
+    document.querySelector('#label').textContent=play?'1080p 视频播放中':'静态页面';
+    if (play) {
+        video.currentTime=0;
+        await video.play();
+        const until=performance.now()+5000;
+        while (video.currentTime<0.25 && performance.now()<until) await frame();
+        if (video.currentTime<0.25) throw new Error('No video progress');
+    }
+    for (let i=0;i<10;i++) await frame();
+    const sample=()=>typeof video.getVideoPlaybackQuality==='function'?video.getVideoPlaybackQuality():null;
+    const before=sample(), startTime=video.currentTime;
+    const duration=2000, distance=3200;
+    let last=await frame(), start=last, gaps=[], done;
+    do {
+        const t=await frame();
+        gaps.push(t-last);
+        last=t;
+        const elapsed=t-start;
+        // WebKit rounds timestamps to milliseconds. A 1999 ms finish must
+        // reach the endpoint without adding another refresh to the sample.
+        done=elapsed>=duration-1;
+        scrollTo(0, done ? distance : Math.round(distance*elapsed/duration));
+    } while (!done);
+    await frame();
+    const after=sample(), endTime=video.currentTime;
+    video.pause();
+    const result={gaps_ms:gaps,distance:scrollY,video_seconds:endTime-startTime};
+    if(play && before && after) {
+        result.video_total=after.totalVideoFrames-before.totalVideoFrames;
+        result.video_dropped=after.droppedVideoFrames-before.droppedVideoFrames;
+    }
+    return result;
+}
+</script>
+</html>

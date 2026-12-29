@@ -28,11 +28,36 @@ and five hardware dispatches. `Tests/verify_kc_symbols.py` checks this evidence 
 | `TurboAPU/Backends/VegaGfx9/Backlight.*`, `BacklightPanelData.hpp` | Disassembly of `AppleBacklight.kext` (`AppleIntelPanel::setDisplay`, `Info.plist` panel `maxPwm` profiles), `AppleMCCSControl.kext`, and `AMDRadeonX6000Framebuffer.kext` (`_dc_link_set_backlight_level*`, `_link_create`), plus computed 17-point gamma PWM curves. |
 | `TurboAPU/Backends/VegaGfx9/AudioDcn.*` | Disassembly of `AppleGFXHDA.kext` (`AppleGFXHDANode::setPowerState`, probe/widget factories) and `AMDRadeonX6000Framebuffer.kext` DCN audio endpoint/codec configuration (`0x00AB..0x00AD` DCCG DTO, `0x0386` Azalia indirect index/data, `0x207C..0x20E6` AFMT, `0x212B..0x2135` DP_SEC). |
 | `TurboAPU/Backends/VegaGfx9/FirmwareStore.*`, `TurboAPU/Firmware/*` | Official `linux-firmware` (`raven_*`, `picasso_*`, `renoir_*`, `green_sardine_*`) fetched via `fetch_firmware.py`, plus a standalone RFC 1951 DEFLATE decompressor (`BitReader`, `HuffTable`, uncompressed/fixed/dynamic Huffman blocks) implemented in `FirmwareStore.cpp` to unpack embedded compressed blobs at runtime. |
-| `TurboAPU/Subsystems/Media/VcnMediaController.*` | Disassembly of `com.apple.kext.AMDRadeonX5000` (`AMDGFX9VMM::programAndInvalidateVM`, `AMDGFX9VMM::getVMFaultInfo`, `AMDGFX9SDMAChannel::initializeVMInvalidateFrame`, `IAMDSMLInterface::createSMLInterface` `0x43de4aa` testing `0xFFF8FFFF`, `AMDGFX9GraphicsAccelerator`, `AMDGFX9Hardware::allocateAMDHWVMM` `m_pVMM` `+0x388`, `AMDHardware::resetHardware` `m_pEngines` `+0x3B8` / `VCN0` `+0x3F8`, `AMDAccelChannel::resetHardwareAndReplay` `m_pHW` `+0x5C8` / `m_pHWChannel` `+0xE8`) and `com.apple.kext.AMDRadeonX6000` (`IAMDSMLInterface::createSMLInterface` `0xbedb2ca` testing `0xFFC0FFFF`, `AMDAccelChannel::resetHardwareAndReplay` `m_pHW` `+0x5C8` / `m_pHWChannel` `+0xE8`, `AMDVCN2HWEngine`, `AMDVCN2DecChannel`, `AMDVCN2EncChannel`, `AMDHWChannel` vtable slot alignment) across macOS `13.6.7`, `14.3`, `14.8.9`, `15.6`, `15.8.1`, and `26.7.1`. |
+| `TurboAPU/Subsystems/Media/VcnMediaController.*` | Disassembly of `com.apple.kext.AMDRadeonX5000` (`AMDGFX9VMM::programAndInvalidateVM`, `AMDGFX9VMM::getVMFaultInfo`, `AMDGFX9SDMAChannel::initializeVMInvalidateFrame`, `IAMDSMLInterface::createSMLInterface` `0x43de4aa` testing `0xFFF8FFFF`, `AMDGFX9GraphicsAccelerator`, `AMDGFX9Hardware::allocateAMDHWVMM` `m_pVMM` `+0x388`, `AMDHardware::resetHardware` `m_pEngines` `+0x3B8` / `VCN0` `+0x3F8`, `AMDAccelChannel::resetHardwareAndReplay` `m_pHW` `+0x5C8` / `m_pHWChannel` `+0xE8`) and `com.apple.kext.AMDRadeonX6000` (`IAMDSMLInterface::createSMLInterface` `0xbedb2ca` testing `0xFFC0FFFF`, `AMDAccelChannel::resetHardwareAndReplay` `m_pHW` `+0x5C8` / `m_pHWChannel` `+0xE8`, `AMDVCN2HWEngine`, `AMDVCN2DecChannel`, `AMDVCN2EncChannel`, `AMDHWChannel` vtable slot alignment) across macOS `13.6.7`, `14.3`, `14.8.9`, `15.6`, `15.8.1`, and `26.7.1`. The read-only VCN sysctls reference the existing driver recovery counters. No extra hook or submit-path call is needed. |
 | `TurboAPU/Subsystems/Memory/X5000Memory.*`, `X5000MemoryPolicy.hpp`, `GLResourceBudgetPatch.hpp` | Disassembly of `com.apple.iokit.IOAcceleratorFamily2`, `com.apple.kext.AMDRadeonX5000`, `AMDRadeonX5000GLDriver`, and the Metal driver in `dyld_shared_cache_x86_64h` across macOS 13–26: allocation/factory/mapping/purgeable/pool entry points, residency and page-table structures, ivar offsets, vtable slots, and Metal/OpenGL budget sites. |
 | `TurboAPU/Subsystems/UserSpace/UserPatchEngine.*`, `DisplayPatches.*`, `Specs/user_patches_gfx9.json`, `Specs/user_patches_gfx103.json` | Disassembly of `dyld_shared_cache_x86_64h` (`AMDRadeonX5000MTLDriver`, `AMDRadeonX6000MTLDriver`, `AMDMTLBronzeDriver`, `AMDRadeonVADriver`, `AMDRadeonVADriver2`, `AppleGVA`, `VideoToolbox`) and `AMDRadeonX5000GLDriver` (single-source JSON specs verified by `Tests/verify_dyld_signatures.py` and compiled via `Tests/gen_patches.py`), including GFX10.3 `Addr::V2::Gfx10Lib::HwlComputePipeBankXor` across macOS `13.6.2`–`26.7.4`, plus `apfs.kext` `_apfs_vnop_verify` and kernel `_cs_validate_page` / `_cs_validate_range`. |
 | `TurboAPU/Firmware/manifest.json` (`yellow_carp_*`) | Official `linux-firmware` (`yellow_carp_{ce,dmcub,me,mec,mec2,pfp,rlc,sdma,toc,vcn}.bin`) pinned at commit `bccca66f16378bc0097dccadf42b64cf08afb8f5` with verified SHA-256 digests (`LICENSE.amdgpu`). Zero firmware binaries are committed to Git. |
 | `TurboAPU/Backends/Rdna2Gfx103/Rdna2Accel.*`, `Rdna2Firmware.*`, `Rdna2Smu.*`, `Rdna2Gfx.*` | Disassembly of `com.apple.kext.AMDRadeonX6000` (`AMDHWMemory::adjustVRAMAddress` `+0x60/+0x40/+0x1B8`, `allocateLargeBlocks`, `allocateNonContiguous`, `AMDHardware::updateHWInfoClocks/powerUpHWEngines/startHWEngines/getHWChannel`, `AMDAccelResourceAddr2::shouldAllocScanoutDcc`, `AMDGFX10KIQHWChannel::startKIQ`), `AMDRadeonX6000Framebuffer` (`AmdAsicInfoNavi2::populateDeviceInfo/populateXGmiConfig`, `AmdRadeonController::createFbStubs/messageAccelerator`), and `AMDRadeonX6000HWLibs` (`_gc_10_3_4_*` descriptors, `_gc_get_hw_version`, `_psp_asic_type_init`, `_psp_np_fw_load_capability_check`, `_psp_tmr_init`, `_pcie_ip_sw_init`, `_vm_10_1_get_uma_physical_fb_offset` `+0x0C`, `_dmcub_dcn31_get_fw_constrant`, `_smu_sw_init/hw_init/hw_exit/sw_exit`, `_Phw_CommonDynamicState_ApplyClocksAdjustRules`, `_PEM_ExcuteEventChain`, `_execute_register_golden_settings`, `_gc_10_3_1_initialize_registers`). HWLibs symbols are present on macOS 15–26 and stripped on macOS 13–14 (graceful fallback via `PatchUtils::routeSymbolSafe`). |
+
+### X5000 texture reuse and unmap checks
+
+Local disassembly of the macOS 26.7.5 (`25G450`) kernel collection confirmed
+that `AMDAccelMemoryMap::releaseFromGPUPageTable` calls the task's VM context
+at `task+0x260` with the VA at `mapping+0x98`. The corresponding commit uses
+the same context. In `IOAcceleratorFamily2`, `IOAccelMemory::check_orphan_state`
+counts bit 3 of `mapping+0x10` in the array at `memory+0x50` (count at `+0x5A`)
+and compares that count with the retain count. `pruneOrphanedMappings` tests the
+same bit. `IOAccelSysMemory::increment_wire_count` and `decrement_wire_count`
+operate on `memory+0x14`. The optional mapped-cache check uses these instruction
+sequences and the call from `IOAccelMemory::release`. It adds no kernel routes.
+
+In the same 25G450 X5000 kernel collection, `AMDHWVMContext::unmapVA`
+calls `unmapVMPT` at +0x60 and `endDMAUpdates(bool)` at +0xB2. The latter
+ends the native update before `unmapVA` returns. The bridge resolves the
+symbols and checks the call target at load time. The offsets describe the
+sample only. `Tests/verify_kc_symbols.py` checks call order and the route
+prologue.
+
+The three-slot and 48 MiB limits are project policy. Local Metal tests on
+a Renoir APU showed repeated evictions when cycling 1080p, 1440p and 1800p
+targets with two slots. The tests model the measured padded sizes.
+The optional CPU benchmark extracts both implementations from this repository
+and compares them with mock objects and an uncontended lock.
 
 For empirical macOS 13–26 bring-up findings and ABI structure verification notes, see [INTEROP_NOTES.md](INTEROP_NOTES.md).
 
@@ -56,6 +81,12 @@ Apple system binaries (`SystemKernelExtensions.kc` and `dyld_shared_cache`) are 
   - `AMDRadeonX6000HWLibs` strips internal C/C++ symbols on macOS 13–14 (72 symbols exported), whereas macOS 15–26 retain full symbols (11,923 symbols, including all 17 `_gc_10_3_4_*` descriptors, `_psp_*`, `_dmcub_*`, `_smu_*`, `_mmhub_2_3_0_initialize_registers`, `_Phw_SwSmu_PowerGateVcn/Jpeg`, `_vbs_post`, and `_vm_10_1_get_uma_physical_fb_offset`). macOS 13–14 RDNA 2 hooks will require structural byte-pattern signatures.
   - `AMDRadeonX6000` (4,858–4,877 symbols) and `AMDRadeonX6000Framebuffer` (2,783–2,785 symbols) expose their core C++ symbols across all macOS 13–26 versions (including `AMDGFX10KIQHWChannel::startKIQ`, `AMDHWMemory::adjustVRAMAddress/allocateLargeBlocks/allocateNonContiguous`, `AMDMMHub_2_1_1::fillVMRegisters`, `AmdAsicInfoNavi2::populateDeviceInfo/populateXGmiConfig`, `dalAtomRead/WriteRegister32`, and `AmdBiosParserHelper::readAtomBios`).
 - **User-Space Matrix (`Tests/verify_dyld_signatures.py`)**: Verified directly from `Specs/user_patches_gfx9.json` and `Specs/user_patches_gfx103.json` across `macOS 13.6.2`, `14.6.0`, `15.8.3`, `26.7.1`, and `26.7.4` (`dyld_shared_cache_x86_64h` slices) and `13.6.7`–`26.7.4` (`AMDRadeonX5000GLDriver`). `gfx103-addrlib-pipebankxor-zero` matches 25/25 sites (`X6000MTL`, `MTL`, `BRONZEMTL`, `VA1`, `VA2`) with zero 4 KB page straddling. (`AMDRadeonX6000GLDriver` samples are not yet collected locally; they are not required for Rembrandt 660M/680M M1.)
+
+- **Optional local benchmarks** ([guide](UMA_BENCHMARK.md)). The probes generate synthetic
+  content with the public VideoToolbox, Core Video, Metal, AppKit, AVKit and WebKit APIs.
+  The optional window observer uses ScreenCaptureKit. The data includes driver counter deltas
+  and display-link deadlines. The macOS 26.7.5 tests use locally collected dyld slices
+  and an X5000 GL driver. No sample or firmware files are included.
 
 ```bash
 python3 Tests/collect_macos_samples.py --root /

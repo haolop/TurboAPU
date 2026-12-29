@@ -17,6 +17,7 @@ DYLD_SAMPLES = {
     "macOS 15.8.3": ("15.8.3-dyld", 24),
     "macOS 26.7.1": ("26.7.1-dyld", 25),
     "macOS 26.7.4": ("26.7.4-dyld", 25),
+    "macOS 26.7.5": ("26.7.5-dyld", 25),
 }
 
 GL_KC_SAMPLES = [
@@ -27,6 +28,7 @@ GL_KC_SAMPLES = [
     ("macOS 15.8.1", "15.8.1-kc", 24),
     ("macOS 26.7.1", "26.7.1-kc", 25),
     ("macOS 26.7.4", "26.7.4-kc", 25),
+    ("macOS 26.7.5", "26.7.5-kc", 25),
 ]
 
 IMAGE_MAP = {

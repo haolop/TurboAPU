@@ -2,7 +2,7 @@ PROJECT := TurboAPU.xcodeproj
 SCHEME  := TurboAPU
 DERIVED := build/DerivedData
 
-.PHONY: gen-patches debug release test verify-kc verify-dyld audit firmware firmware-verify firmware-dry-run
+.PHONY: gen-patches debug release test uma-probe uma-textures uma-experience uma-present verify-kc verify-dyld audit firmware firmware-verify firmware-dry-run
 
 gen-patches:
 	python3 Tests/gen_patches.py
@@ -35,6 +35,31 @@ test: gen-patches
 	./build/Tests/test_memory_policy
 	clang++ -std=c++17 -Wall -Wextra -Werror -ITurboAPU Tests/test_rdna2_core.cpp TurboAPU/Core/HardwareProfile.cpp TurboAPU/Firmware/FirmwareStore.cpp TurboAPU/Backends/Rdna2Gfx103/Rdna2Firmware.cpp TurboAPU/Backends/Rdna2Gfx103/Rdna2Vbios.cpp -o build/Tests/test_rdna2_core
 	./build/Tests/test_rdna2_core
+	python3 -B Tests/test_uma_bench.py
+	python3 -B Tests/test_uma_experience.py
+	python3 -B Tests/test_uma_daily.py
+
+uma-probe:
+	@mkdir -p build/Tests
+	xcrun clang -O2 -fobjc-arc -Wall -Werror Tools/uma_frame_probe.m -o build/Tests/uma_frame_probe \
+		-framework AppKit -framework QuartzCore -framework VideoToolbox -framework CoreMedia -framework CoreVideo -framework Metal
+
+uma-textures:
+	@mkdir -p build/Tests
+	xcrun clang -O2 -fobjc-arc -Wall -Wextra -Werror Tools/uma_texture_probe.m -o build/Tests/uma_texture_probe \
+		-framework Foundation -framework Metal
+
+uma-experience:
+	@mkdir -p build/Tests
+	xcrun clang -O2 -fobjc-arc -Wall -Wextra -Werror -mmacosx-version-min=14.0 Tools/uma_experience.m -o build/Tests/uma_experience \
+		-framework AppKit -framework AVKit -framework AVFoundation -framework VideoToolbox \
+		-framework CoreMedia -framework CoreVideo -framework QuartzCore -framework WebKit
+
+uma-present:
+	@mkdir -p build/Tests
+	xcrun clang -O2 -fobjc-arc -Wall -Wextra -Werror -mmacosx-version-min=14.4 Tools/uma_present.m -o build/Tests/uma_present \
+		-framework AppKit -framework AVKit -framework AVFoundation -framework ScreenCaptureKit \
+		-framework CoreMedia -framework CoreVideo -framework QuartzCore
 
 verify-kc:
 	python3 Tests/verify_kc_symbols.py
