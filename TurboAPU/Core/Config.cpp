@@ -8,6 +8,8 @@
 
 #include <Core/Config.hpp>
 #include <Headers/kern_util.hpp>
+#include <IOKit/IORegistryEntry.h>
+#include <libkern/c++/OSData.h>
 #include <pexpert/pexpert.h>
 
 namespace TurboAPU {
@@ -41,16 +43,20 @@ void Config::init() {
     gConfig.hybridGpu        = hasBootArg("-tahybrid");
 
     uint32_t perfVal = static_cast<uint32_t>(GpuPerfMode::Balanced);
-    if (PE_parse_boot_argn("-taperf", &perfVal, sizeof(perfVal))) {
-        if (perfVal == 0U) {
-            gConfig.gpuPerfMode = GpuPerfMode::Eco;
-        } else if (perfVal >= 2U) {
-            gConfig.gpuPerfMode = GpuPerfMode::Extreme;
-        } else {
-            gConfig.gpuPerfMode = GpuPerfMode::Balanced;
+    if (PE_parse_boot_argn("taperf", &perfVal, sizeof(perfVal))) {
+        gConfig.gpuPerfMode = gpuPerfModeForValue(perfVal);
+        SYSLOG("TurboAPU", "taperf=%u -> gpuPerfMode=%u", perfVal, static_cast<uint32_t>(gConfig.gpuPerfMode));
+    } else if (hasBootArg("-taperf")) {
+        if (auto* chosen = IORegistryEntry::fromPath("IODeviceTree:/chosen")) {
+            auto* property = chosen->copyProperty("boot-args");
+            if (const auto* data = OSDynamicCast(OSData, property)) {
+                gConfig.gpuPerfMode = legacyGpuPerfMode(static_cast<const char*>(data->getBytesNoCopy()),
+                                                        data->getLength());
+            }
+            if (property) { property->release(); }
+            chosen->release();
         }
-        SYSLOG("TurboAPU", "boot-arg -taperf=%u -> gpuPerfMode=%u", perfVal,
-               static_cast<uint32_t>(gConfig.gpuPerfMode));
+        SYSLOG("TurboAPU", "legacy -taperf -> gpuPerfMode=%u", static_cast<uint32_t>(gConfig.gpuPerfMode));
     }
 
     if (!gConfig.useRealSmuRunning) {

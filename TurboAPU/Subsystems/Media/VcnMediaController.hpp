@@ -52,6 +52,25 @@ inline constexpr uint8_t selectCodecMask(const HardwareProfile& profile, const C
     return mask;
 }
 
+// The two shared clients have the same external method signature, but their
+// hardware query and request slots differ. Never guess a provider on detach.
+using StableClockFn = int32_t (*)(void* client, const void* input, void* output);
+
+inline constexpr StableClockFn selectStableClockHandler(bool bridgeActive, bool isX5000, bool isX6000,
+                                                        uint32_t x5000Bytes, uint32_t x6000Bytes,
+                                                        StableClockFn x5000, StableClockFn x6000) {
+    if (!bridgeActive) {
+        return x6000;
+    }
+    if (isX5000 == isX6000) {
+        return nullptr;
+    }
+    if (isX6000) {
+        return x6000;
+    }
+    return x5000Bytes != 0 && x5000Bytes == x6000Bytes ? x5000 : nullptr;
+}
+
 class VcnQuotaTracker {
 public:
     static constexpr uint32_t kDefaultMaxConcurrent = 4;

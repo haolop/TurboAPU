@@ -14,6 +14,7 @@
 #include <Headers/kern_util.hpp>
 #include <IOKit/IOLib.h>
 #include <IOKit/IORegistryEntry.h>
+#include <IOKit/IOService.h>
 #include <libkern/OSKextLib.h>
 #include <libkern/c++/OSArray.h>
 #include <libkern/c++/OSDictionary.h>
@@ -36,6 +37,7 @@ bool gVcn2Allocated {false};
 
 const OSMetaClass* gVcn2EngineMC {nullptr};
 const OSMetaClass* gX6000SharedMC {nullptr};
+const OSMetaClass* gX5000ClientMC {nullptr};
 const OSMetaClass* gX6000ClientMC {nullptr};
 
 struct MetaClassPair {
@@ -82,6 +84,8 @@ ClientLifecycleFn gX5000ClientStart {nullptr};
 ClientLifecycleFn gOrgX6000ClientStart {nullptr};
 ClientStopFn gX5000ClientStop {nullptr};
 ClientStopFn gOrgX6000ClientStop {nullptr};
+StableClockFn gX5000StableClock {nullptr};
+mach_vm_address_t gOrgX6000StableClock {0};
 SurfaceCopyFn gX5000SurfaceCopy {nullptr};
 SurfaceCopyFn gOrgX6000SurfaceCopy {nullptr};
 CreateSmlFn gOrgCreateSml5000 {nullptr};
@@ -370,6 +374,31 @@ bool wrapClientStart(void* self, void* provider) {
 
 void wrapClientStop(void* self, void* provider) {
     dispatchBridge(gX5000ClientStop, gOrgX6000ClientStop, self, provider);
+}
+
+// A shared client borrowed from X6000 still targets the X5000 hardware.
+// Route the entire method so all queries, changes and cleanup use one ABI.
+// Use the original cast: wrapSafeMetaCast deliberately aliases both families.
+IOReturn wrapSetStableClockMode(void* self, const void* input, void* output) {
+    if (self == nullptr || input == nullptr || output == nullptr) {
+        return kIOReturnBadArgument;
+    }
+    const bool active = isVcnBridgeActive();
+    auto* provider = active ? static_cast<IORegistryEntry*>(self)->copyParentEntry(gIOServicePlane) : nullptr;
+    const auto& accel = gMetaPairs[0];
+    const bool canIdentify = provider != nullptr && gOrgSafeMetaCast != nullptr &&
+                             accel.x5000 != nullptr && accel.x6000 != nullptr;
+    const bool isX5000 = canIdentify && gOrgSafeMetaCast(provider, accel.x5000) != nullptr;
+    const bool isX6000 = canIdentify && gOrgSafeMetaCast(provider, accel.x6000) != nullptr;
+    const auto handler = selectStableClockHandler(
+        active, isX5000, isX6000, isX5000 && gX5000ClientMC ? gX5000ClientMC->getClassSize() : 0U,
+        isX5000 && gX6000ClientMC ? gX6000ClientMC->getClassSize() : 0U, gX5000StableClock,
+        reinterpret_cast<StableClockFn>(gOrgX6000StableClock));
+    const IOReturn result = handler != nullptr ? handler(self, input, output) : kIOReturnUnsupported;
+    if (provider != nullptr) {
+        provider->release();
+    }
+    return result;
 }
 
 uint64_t wrapSurfaceCopy(void* self, void* input, uint64_t size, void* event) {
@@ -849,6 +878,12 @@ void VcnMediaController::processX5000(KernelPatcher& patcher, size_t id, mach_vm
         patcher.solveSymbol(id, "__ZN39AMDRadeonX5000_AMDAccelSharedUserClient5startEP9IOService"));
     gX5000ClientStop = reinterpret_cast<ClientStopFn>(
         patcher.solveSymbol(id, "__ZN39AMDRadeonX5000_AMDAccelSharedUserClient4stopEP9IOService"));
+    // If either optional X5000 symbol is absent, reject just the profiling
+    // method for bridged clients. Never substitute the X6000 hardware layout.
+    gX5000ClientMC = reinterpret_cast<const OSMetaClass*>(PatchUtils::solveSymbolSafe(
+        patcher, id, "__ZN39AMDRadeonX5000_AMDAccelSharedUserClient10gMetaClassE"));
+    gX5000StableClock = reinterpret_cast<StableClockFn>(PatchUtils::solveSymbolSafe(
+        patcher, id, "__ZN39AMDRadeonX5000_AMDAccelSharedUserClient18SetStableClockModeEPK31AMDSetStableClockModeCtrlPacketP25AMDSetProfilingModeResult"));
     gX5000SurfaceCopy = reinterpret_cast<SurfaceCopyFn>(
         patcher.solveSymbol(id, "__ZN29AMDRadeonX5000_AMDAccelShared11SurfaceCopyEPjyP12IOAccelEvent"));
 
@@ -944,6 +979,16 @@ void VcnMediaController::processX6000(KernelPatcher& patcher, size_t id, mach_vm
         patcher.clearError();
         gMediaStatus = "x6000-sym-missing";
         DBGLOG("TurboAPU", "VCN: required X6000 VCN2 symbols missing");
+        return;
+    }
+
+    // Never allocate X6000 clients on X5000 unless the entry point is guarded.
+    const bool clockRouted = PatchUtils::routeSymbolSafe(
+        patcher, id,
+        "__ZN39AMDRadeonX6000_AMDAccelSharedUserClient18SetStableClockModeEPK31AMDSetStableClockModeCtrlPacketP25AMDSetProfilingModeResult",
+        reinterpret_cast<mach_vm_address_t>(wrapSetStableClockMode), gOrgX6000StableClock, slide, size);
+    if (!clockRouted || gOrgX6000StableClock == 0) {
+        gMediaStatus = "x6000-clock-route-failed";
         return;
     }
 
@@ -1150,6 +1195,7 @@ void VcnMediaController::publishDiagnostics(IORegistryEntry* target) {
         return;
     }
     target->setProperty("turboapu-sub-media", gMediaStatus);
+    target->setProperty("turboapu-vcn-clock-guard", gOrgX6000StableClock != 0 ? 1ULL : 0ULL, 32);
     target->setProperty("turboapu-vcn-ready", isVcnReady() ? 1ULL : 0ULL, 32);
     target->setProperty("turboapu-vcn-mmhub-mmio", static_cast<uint64_t>(gMmhubMmioApplied), 32);
     target->setProperty("turboapu-vcn-mmhub-sdma", static_cast<uint64_t>(gMmhubSdmaApplied), 32);

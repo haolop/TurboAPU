@@ -33,6 +33,7 @@ KC_SAMPLES = {
     "macOS 15.8.1": "15.8.1-kc/SystemKernelExtensions.kc",
     "macOS 26.7.1": "26.7.1-kc/SystemKernelExtensions.kc",
     "macOS 26.7.4": "26.7.4-kc/SystemKernelExtensions.kc",
+    "macOS 26.7.5": "26.7.5-kc/SystemKernelExtensions.kc",
 }
 
 TARGET_BUNDLES = [
@@ -220,6 +221,7 @@ GFXOFF_OFFSET_BY_OS = {
     "macOS 15.8.1": 0x206B8,
     "macOS 26.7.1": 0x206B8,
     "macOS 26.7.4": 0x206B8,
+    "macOS 26.7.5": 0x206B8,
 }
 
 
@@ -637,6 +639,65 @@ def _disassemble_chunk(code: bytes, base: int) -> list[tuple[int, str]]:
     return insns
 
 
+def verify_clock_bridge(data: bytes, routes: list[tuple[str, str, str, bool]]) -> list[str]:
+    """Check the two real client implementations and hardware slots on the panic build (25G450)."""
+    bodies = []
+    for family, hardware, query, request in (
+        ("5000", "32AMDRadeonX5000_AMDVega10Hardware", 0x408, 0x400),
+        ("6000", "31AMDRadeonX6000_AMDGFX10Hardware", 0x400, 0x3F8),
+    ):
+        bundle = "com.apple.kext.AMDRadeonX" + family
+        bounds = get_kext_symbol_bounds(data, bundle)
+        client = f"__ZN39AMDRadeonX{family}_AMDAccelSharedUserClient"
+        entry = client + "18SetStableClockModeEPK31AMDSetStableClockModeCtrlPacketP25AMDSetProfilingModeResult"
+        ctor = client + "9MetaClassC1Ev"
+        table = "__ZTV" + hardware
+        methods = {
+            query: f"__ZNK26AMDRadeonX{family}_AMDHardware18getStableClockModeEPbPj",
+            request: f"__ZN26AMDRadeonX{family}_AMDHardware19requestStablePStateEj22AMDMtlProfileClockModeRjS1_b",
+        }
+        for symbol in (entry, ctor, table, client + "10gMetaClassE", *methods.values()):
+            if symbol not in bounds:
+                return [f"clock bridge missing definition {symbol}"]
+        if family == "6000" and not any(sym == entry and org == "gOrgX6000StableClock" for _, sym, org, _ in routes):
+            return ["clock bridge X6000 route or saved original missing"]
+
+        # This x86_64 fileset stores KC fixup targets in the low 30 bits.
+        # Offsets are relative to the address point after the Itanium prefix.
+        base, size = bounds[table]
+        for slot, symbol in methods.items():
+            if size < 16 + slot + 8:
+                return [f"clock bridge truncated {table}"]
+            target = struct.unpack_from("<Q", data, base + 16 + slot)[0] & 0x3FFFFFFF
+            if target != bounds[symbol][0]:
+                return [f"clock bridge {table} {slot:#x} does not dispatch to {symbol}"]
+
+        start, length = bounds[ctor]
+        ctor_code = _disassemble_chunk(data[start:start+length], start)
+        if not any(re.search(r"movl\s+\$0x190,\s*%ecx", op) for _, op in ctor_code):
+            return [f"clock bridge X{family} client size changed"]
+        start, length = bounds[entry]
+        body, roles = [], []
+        for _, op in _disassemble_chunk(data[start:start+length], start):
+            # Compare both bodies after resolving the role of the virtual
+            # calls. Ignore relocation distances, preserve data-field offsets.
+            op = op.split("##")[0].strip()
+            op = re.sub(r"-?0x[0-9a-f]+\(%rip\)", "(%rip)", op)
+            branch = re.match(r"^(j\w+)\s+0x([0-9a-f]+)", op)
+            if branch:
+                op = f"{branch[1]} {int(branch[2], 16) - start}"
+            op = op.split(" <")[0]
+            for slot, role in ((query, "query"), (request, "request")):
+                if op.startswith("call") and f"*{slot:#x}(" in op:
+                    roles.append(role)
+                    op = op.replace(f"*{slot:#x}(", f"*{role}(")
+            body.append(op)
+        if roles != ["query", "request", "query", "request", "query"]:
+            return [f"clock bridge unexpected X{family} call sequence {roles}"]
+        bodies.append(body)
+    return [] if bodies[0] == bodies[1] else ["clock bridge shared-client implementation mismatch"]
+
+
 def verify_routes(data: bytes, routes: list[tuple[str, str, str, bool]]) -> tuple[list[str], int]:
     """Verifies that routed symbols fit their trampoline jump and do not relocate RIP-relative ops."""
     bounds: dict[str, tuple[int, int]] = {}
@@ -776,6 +837,8 @@ def main() -> int:
         pattern_failures, pattern_checks, pattern_skipped = verify_patterns(blob, patterns, os_name)
         route_failures, route_checks = verify_routes(blob, routes)
         pattern_failures = list(pattern_failures) + route_failures
+        if os_name == "macOS 26.7.5":
+            pattern_failures.extend(verify_clock_bridge(blob, routes))
         gfxoff_offset = read_gfxoff_offset(blob, "com.apple.kext.AMDRadeonX5000")
         expected_gfxoff = GFXOFF_OFFSET_BY_OS.get(os_name)
         gfxoff_ok = gfxoff_offset is not None and gfxoff_offset == expected_gfxoff
@@ -795,6 +858,8 @@ def main() -> int:
             all_ok = False
         else:
             skipped_note = f" ({pattern_skipped} version-gated skipped)" if pattern_skipped else ""
+            if os_name == "macOS 26.7.5":
+                skipped_note += " + VCN stable clock ABI (3 queries, 2 requests)"
             print(
                 f"[PASS] {os_name}: {len(TARGET_BUNDLES)} bundles + {len(expected_syms)} symbols + "
                 f"{len(X6000FB_DEFINED_SYMBOLS)} X6000FB + {len(X5000_DEFINED_SYMBOLS)} X5000 N_SECT + "

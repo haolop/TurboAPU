@@ -328,8 +328,11 @@ uint32_t smu12PowerUpConfig(void* ctx) {
 
 uint32_t smu12QueryArg(void* ctx, uint32_t msg, uint32_t& outVal) {
     outVal = 0U;
+    if (gSmu90SendMsg == nullptr || gSmuCgsReadReg == nullptr) {
+        return kCailResultUnsupported;
+    }
     const uint32_t res = smuSendMsg(ctx, msg, 0U);
-    if (res == kCailResultOK && gSmuCgsReadReg != nullptr) {
+    if (res == kCailResultOK) {
         outVal = gSmuCgsReadReg(ctx, kMp1SmnC2pMsg82, 0U, kCailHwBlockMp1, 0U);
     }
     return res;
@@ -339,17 +342,27 @@ void smu12ApplyPerfPolicy(void* ctx) {
     uint32_t minGfx = 0U, maxGfx = 0U, fclk = 0U;
     const uint32_t rMin = smu12QueryArg(ctx, kSmuMsgGetMinGfxclkFreq, minGfx);
     const uint32_t rMax = smu12QueryArg(ctx, kSmuMsgGetMaxGfxclkFreq, maxGfx);
-    const uint32_t rOff = smuSendMsg(ctx, kSmuMsgDisableGfxOff, 0U);
+    const uint32_t rOff = gSmu90SendMsg ? smuSendMsg(ctx, kSmuMsgDisableGfxOff, 0U) : kCailResultUnsupported;
 
-    uint32_t targetMin = 0U;
+    const auto mode = Config::current().gpuPerfMode;
+    const uint32_t targetMin = computeTargetMinGfxclk(minGfx, maxGfx, mode);
     uint32_t rSetMax   = kCailResultUnsupported;
     uint32_t rSetMin   = kCailResultUnsupported;
-    if (rMin == kCailResultOK && rMax == kCailResultOK && maxGfx >= minGfx && maxGfx > 0U) {
-        rSetMax   = smuSendMsg(ctx, kSmuMsgSetSoftMaxGfxClk, maxGfx);
-        targetMin = computeTargetMinGfxclk(minGfx, maxGfx, Config::current().gpuPerfMode);
-        if (targetMin > 0U) {
+    if (rMin == kCailResultOK && rMax == kCailResultOK && targetMin > 0U) {
+        rSetMax = smuSendMsg(ctx, kSmuMsgSetSoftMaxGfxClk, maxGfx);
+        if (rSetMax == kCailResultOK) {
             rSetMin = smuSendMsg(ctx, kSmuMsgSetHardMinGfxClk, targetMin);
         }
+    }
+
+    // Report the last policy request in Release too. No extra SMU queries
+    // in the normal path and no mailbox traffic during rendering.
+    if (auto* igpu = Controller::singleton().pci().igpu()) {
+        char policy[208] {};
+        snprintf(policy, sizeof(policy),
+                 "mode=%u min=%u max=%u targetMin=%u getMin=%u getMax=%u setMin=%u setMax=%u disableGfxOff=%u",
+                 static_cast<uint32_t>(mode), minGfx, maxGfx, targetMin, rMin, rMax, rSetMin, rSetMax, rOff);
+        igpu->setProperty("turboapu-smu12-policy", policy);
     }
 
     if (Config::current().debug) {

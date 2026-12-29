@@ -8,20 +8,46 @@
 
 #pragma once
 
+#include <stddef.h>
 #include <stdint.h>
 
 namespace TurboAPU {
 
 enum class GpuPerfMode : uint8_t {
-    Eco      = 0, // -taperf=0: 40% of firmware max GFXCLK floor
-    Balanced = 1, // -taperf=1 (default): 50% of firmware max GFXCLK floor
-    Extreme  = 2, // -taperf=2: 75% of firmware max GFXCLK floor
+    Eco      = 0, // taperf=0: 40% of firmware max GFXCLK floor
+    Balanced = 1, // taperf=1 (default): 50% of firmware max GFXCLK floor
+    Extreme  = 2, // taperf=2: 75% of firmware max GFXCLK floor
 };
+
+inline constexpr GpuPerfMode gpuPerfModeForValue(uint32_t value) {
+    return value == 0 ? GpuPerfMode::Eco : value == 2 ? GpuPerfMode::Extreme : GpuPerfMode::Balanced;
+}
+
+// XNU treats arguments starting with '-' as booleans. For the old spelling
+// only, read complete tokens from /chosen's length-delimited boot-args data.
+inline constexpr GpuPerfMode legacyGpuPerfMode(const char* args, size_t length) {
+    constexpr char prefix[] = "-taperf=";
+    constexpr size_t prefixLength = sizeof(prefix) - 1;
+    auto mode = GpuPerfMode::Balanced;
+    for (size_t pos = 0; args && pos < length && args[pos] != '\0';) {
+        if (args[pos] == ' ' || args[pos] == '\t') {
+            ++pos;
+            continue;
+        }
+        const auto start = pos;
+        while (pos < length && args[pos] && args[pos] != ' ' && args[pos] != '\t') { ++pos; }
+        if (pos - start != prefixLength + 1) { continue; }
+        size_t i = 0;
+        while (i < prefixLength && args[start + i] == prefix[i]) { ++i; }
+        if (i == prefixLength) { mode = gpuPerfModeForValue(args[start + i] - '0'); }
+    }
+    return mode;
+}
 
 /// Computes the target minimum GFXCLK (in MHz) from firmware-reported bounds
 /// without hardcoding per-SKU frequencies. Returns 0 when bounds are invalid.
 inline constexpr uint32_t computeTargetMinGfxclk(uint32_t minFreq, uint32_t maxFreq, GpuPerfMode mode) {
-    if (maxFreq == 0U || maxFreq < minFreq) {
+    if (minFreq == 0U || maxFreq < minFreq || maxFreq > UINT16_MAX) {
         return 0U;
     }
     uint32_t target = 0U;
@@ -48,7 +74,7 @@ inline constexpr uint32_t computeTargetMinGfxclk(uint32_t minFreq, uint32_t maxF
 
 struct Config {
     bool debug {false};         // -tadbg
-    GpuPerfMode gpuPerfMode {GpuPerfMode::Balanced}; // -taperf=0|1|2 (default 1)
+    GpuPerfMode gpuPerfMode {GpuPerfMode::Balanced}; // taperf=0|1|2 (default 1)
     bool disableVda {false};    // -tanovda
     bool disableHevc {false};   // -tanohevc
     bool disableGlFix {false};  // -tanoglfix

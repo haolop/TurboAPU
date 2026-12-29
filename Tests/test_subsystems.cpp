@@ -192,6 +192,32 @@ int main() {
         assert(!tracker.isInCooldown(4500));
     }
 
+    // The VCN2 bridge borrows the X6000 shared client, not its hardware ABI.
+    {
+        constexpr StableClockFn gfx9 = [](void* self, const void* input, void* output) -> int32_t {
+            ++*static_cast<int*>(self);
+            *static_cast<int*>(output) = *static_cast<const int*>(input);
+            return -19;
+        };
+        constexpr StableClockFn gfx10 = [](void*, const void*, void*) -> int32_t { return 10; };
+        constexpr auto bridged = selectStableClockHandler(true, true, false, 400, 400, gfx9, gfx10);
+        static_assert(bridged == gfx9);
+        int calls = 0, value = 7, output = 0;
+        assert(bridged(&calls, &value, &output) == -19);
+        assert(calls == 1 && output == value);
+        // Native X6000 and inactive bridge never use the X5000 route.
+        static_assert(selectStableClockHandler(true, false, true, 0, 0, gfx9, gfx10) == gfx10);
+        static_assert(selectStableClockHandler(false, false, false, 0, 0, gfx9, gfx10) == gfx10);
+        // Detached or ambiguous providers, mismatched layouts, missing targets.
+        static_assert(!selectStableClockHandler(true, false, false, 400, 400, gfx9, gfx10));
+        static_assert(!selectStableClockHandler(true, true, true, 400, 400, gfx9, gfx10));
+        static_assert(!selectStableClockHandler(true, true, false, 0, 0, gfx9, gfx10));
+        static_assert(!selectStableClockHandler(true, true, false, 400, 392, gfx9, gfx10));
+        static_assert(!selectStableClockHandler(true, true, false, 400, 408, gfx9, gfx10));
+        static_assert(!selectStableClockHandler(true, true, false, 400, 400, nullptr, gfx10));
+        static_assert(!selectStableClockHandler(true, false, true, 400, 400, gfx9, nullptr));
+    }
+
     // 3. AudioDcn (DCN 1.0 & DCN 2.1)
     {
         assert(getDcnAudioConfig(DcnVersion::Dcn10).supported);
@@ -219,10 +245,27 @@ int main() {
 
     // 6. computeTargetMinGfxclk (dynamic SMU12 GFXCLK floor across APU SKUs)
     {
+        assert(gpuPerfModeForValue(0) == GpuPerfMode::Eco);
+        assert(gpuPerfModeForValue(1) == GpuPerfMode::Balanced);
+        assert(gpuPerfModeForValue(2) == GpuPerfMode::Extreme);
+        assert(gpuPerfModeForValue(3) == GpuPerfMode::Balanced);
+        assert(gpuPerfModeForValue(UINT32_MAX) == GpuPerfMode::Balanced);
+        auto legacy = [](const char* args) { return legacyGpuPerfMode(args, std::strlen(args)); };
+        assert(legacy("-tauma -taperf=2\t-v") == GpuPerfMode::Extreme);
+        assert(legacy("\t-taperf=0") == GpuPerfMode::Eco);
+        assert(legacy("-taperf=1") == GpuPerfMode::Balanced);
+        assert(legacy("-taperf=2 -taperf=0") == GpuPerfMode::Eco);
+        assert(legacy("x-taperf=2 -taperf -taperf=20 -taperf=-1 -taperf=z") == GpuPerfMode::Balanced);
+        assert(legacyGpuPerfMode("-taperf=2", 8) == GpuPerfMode::Balanced);
+        assert(legacyGpuPerfMode("\0-taperf=2", 10) == GpuPerfMode::Balanced);
+        assert(legacyGpuPerfMode(nullptr, 20) == GpuPerfMode::Balanced);
         assert(computeTargetMinGfxclk(200, 2000, GpuPerfMode::Eco) == 800);
         assert(computeTargetMinGfxclk(200, 2000, GpuPerfMode::Balanced) == 1000);
         assert(computeTargetMinGfxclk(200, 2000, GpuPerfMode::Extreme) == 1500);
         assert(computeTargetMinGfxclk(400, 1600, GpuPerfMode::Balanced) == 800);
+        assert(computeTargetMinGfxclk(400, 1600, GpuPerfMode::Extreme) == 1200);
+        assert(computeTargetMinGfxclk(0, 1600, GpuPerfMode::Extreme) == 0);
+        assert(computeTargetMinGfxclk(400, UINT32_MAX, GpuPerfMode::Extreme) == 0);
         assert(computeTargetMinGfxclk(900, 1200, GpuPerfMode::Eco) == 900); // clamped to minFreq
         assert(computeTargetMinGfxclk(200, 0, GpuPerfMode::Balanced) == 0);
         assert(computeTargetMinGfxclk(1000, 800, GpuPerfMode::Balanced) == 0);

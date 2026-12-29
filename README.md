@@ -39,7 +39,7 @@
 | `-taoff` | Disable all `TurboAPU` patches |
 | `-tadbg` | Enable verbose debug logging & IORegistry telemetry |
 | `-tabeta` | Enable loading on unsupported beta macOS versions |
-| `-taperf=0\|1\|2` | SMU12 minimum GFXCLK floor profile (`0`=Eco, `1`=Balanced default, `2`=Extreme) |
+| `taperf=0\|1\|2` | SMU12 minimum GFXCLK as a fraction of the firmware maximum. Eco uses 40%, Balanced (default) uses 50%, Extreme uses 75%. See [verification and legacy spelling](docs/TESTING_AND_DEBUGGING.md#smu12-clock-policy). |
 | `-tanovda` | Disable all hardware video acceleration (VCN) |
 | `-tanohevc` | Restrict video acceleration to AVC/H.264 |
 | `-tanoglfix` | Disable user-space OpenGL/Metal/VDA patches |

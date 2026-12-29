@@ -17,6 +17,28 @@ Apple's `AMDRadeonX5000` (GFX9) lacks native VCN2 support, whereas `AMDRadeonX60
    - `wrapCommitVcn2Dec` / `wrapCommitVcn2Enc` replay fence-only / zero-IB submissions as NOP + fence packets.
    - `installVideoCommandGuard` redirects failed `fetchResource` branches in `AMDAccelVideoContext::processCommand` to the error completion path.
 
+### Shared-client stable clocks
+
+During a profiling request on macOS 26.7.5, the X6000 client's first clock query dispatched
+to the X5000 hardware method that changes clock state. The two methods have different arguments.
+The resulting page fault occurred in `requestStablePState`. The discrepancy is independent of
+the chosen SMU12 minimum clock and the UMA cache size.
+
+| Hardware method | X5000 Vega10 virtual offset | X6000 GFX10 virtual offset |
+| --- | ---: | ---: |
+| `getStableClockMode` | `0x408` | `0x400` |
+| `requestStablePState` | `0x400` | `0x3f8` |
+
+`wrapSetStableClockMode` uses the retained parent of the client in the IOService plane.
+The original metaclass cast distinguishes the two providers even when the media bridge aliases
+their classes. X5000 providers use the complete X5000 client method, including its access checks,
+all three queries, both requests and cleanup. Native X6000 providers use their saved original.
+The table above is used only in offline tests. The running driver resolves both method symbols.
+
+If provider identity is missing or ambiguous, the X5000 target is unavailable, or the client
+sizes disagree, the mixed request returns `kIOReturnUnsupported`. If the X6000 entry cannot
+be guarded, the bridge remains disabled. See [diagnostics](TESTING_AND_DEBUGGING.md#stable-clock-routing).
+
 ## 2. User-Space `AMDRadeonVADriver2` & `AppleGVA` Patches (`DisplayPatches`)
 - `AppleGVA` accelerator check (`VT_slotted` / `AppleGVA_accelerators`) and `AMDRadeonVADriver`/`VADriver2` family checks (`0x8D` -> `0x8E`, `Addr::Lib::Create` non-destructive `cmp reg, reg`).
 - VCN2 Encode command/feedback stride fixes: `Vcn2EncCommand::getFeedbackSize` (`0x28 -> 0x30`), `Vcn2EncCommand::C2Ev` (`+0xDC -> +0x80`, `0x4E8 -> 0x544`), `ProcessEncodeStatus` stride (`0x28/0xA4 -> 0x30`), and `Vcn2Encoder::setEncodeParams` source pitch.

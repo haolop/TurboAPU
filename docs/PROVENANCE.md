@@ -9,6 +9,14 @@ This document records the technical sources used to implement each module in `Tu
 
 ## 2. Per-Module Technical Provenance
 
+The [VCN2 stable-clock route](VCN2_MEDIA_BRIDGE.md#shared-client-stable-clocks) is derived from
+the 2026-12-27 local panic report, the IOService parent hierarchy and the matching 25G450
+`SystemKernelExtensions.kc`. The X6000 `SetStableClockMode` return offset `+0x14a` follows a
+query that resolved to X5000 `requestStablePState` (fault at `+0xd7`). Both shared-client
+metaclasses report 400 bytes. The two client methods match after accounting for relocation
+and five hardware dispatches. `Tests/verify_kc_symbols.py` checks this evidence offline on
+26.7.5. No other build was used to establish those offsets.
+
 | Module | Primary Sources |
 | :--- | :--- |
 | `TurboAPU/Core/PluginEntry.cpp`, `Config.*`, `DriverMatch.*` | `Lilu` `lilu_get_boot_args`, PCI device-id/revision matching, `IOService` matching. |
@@ -27,6 +35,17 @@ This document records the technical sources used to implement each module in `Tu
 | `TurboAPU/Backends/Rdna2Gfx103/Rdna2Accel.*`, `Rdna2Firmware.*`, `Rdna2Smu.*`, `Rdna2Gfx.*` | Disassembly of `com.apple.kext.AMDRadeonX6000` (`AMDHWMemory::adjustVRAMAddress` `+0x60/+0x40/+0x1B8`, `allocateLargeBlocks`, `allocateNonContiguous`, `AMDHardware::updateHWInfoClocks/powerUpHWEngines/startHWEngines/getHWChannel`, `AMDAccelResourceAddr2::shouldAllocScanoutDcc`, `AMDGFX10KIQHWChannel::startKIQ`), `AMDRadeonX6000Framebuffer` (`AmdAsicInfoNavi2::populateDeviceInfo/populateXGmiConfig`, `AmdRadeonController::createFbStubs/messageAccelerator`), and `AMDRadeonX6000HWLibs` (`_gc_10_3_4_*` descriptors, `_gc_get_hw_version`, `_psp_asic_type_init`, `_psp_np_fw_load_capability_check`, `_psp_tmr_init`, `_pcie_ip_sw_init`, `_vm_10_1_get_uma_physical_fb_offset` `+0x0C`, `_dmcub_dcn31_get_fw_constrant`, `_smu_sw_init/hw_init/hw_exit/sw_exit`, `_Phw_CommonDynamicState_ApplyClocksAdjustRules`, `_PEM_ExcuteEventChain`, `_execute_register_golden_settings`, `_gc_10_3_1_initialize_registers`). HWLibs symbols are present on macOS 15–26 and stripped on macOS 13–14 (graceful fallback via `PatchUtils::routeSymbolSafe`). |
 
 For empirical macOS 13–26 bring-up findings and ABI structure verification notes, see [INTEROP_NOTES.md](INTEROP_NOTES.md).
+
+### SMU12 profile selection
+
+The local macOS 26.7.5 x86_64 kernel's `_PE_parse_boot_argn` dispatches
+dash-prefixed arguments to the boolean path. This matches
+[Apple's XNU argument parser](https://github.com/apple-oss-distributions/xnu/blob/main/pexpert/gen/bootargs.c#L85-L116).
+The local `IODeviceTree:/chosen` boot-args property was checked against
+`kern.bootargs`. The compatibility reader scans that OSData within its
+reported byte length. The driver retains its original SMU12 message IDs and
+profile percentages. The policy diagnostic reports the existing query and
+write results.
 
 ## 3. Verifying Against Local macOS Binaries
 

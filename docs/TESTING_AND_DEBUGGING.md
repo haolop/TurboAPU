@@ -32,6 +32,20 @@ If `./macos-samples/` is not populated, `verify-kc` and `verify-dyld` skip missi
   - [ ] HDMI / DP audio output
   - [ ] VideoToolbox / browser hardware decode & encode, Metal / Chromium without `gpuRestart`
 
+### Stable clock routing
+
+Run `make test` for provider selection, incompatible client sizes, missing handlers and
+detach cases. With the 26.7.5 sample, `make verify-kc` also checks the client methods,
+metaclasses, hardware virtual dispatch and saved original without invoking a GPU profiler.
+
+On a separately staged test boot, read `ioreg -l -w0 | grep -E '"turboapu-(sub-media|vcn-ready|vcn-clock-guard)"'`.
+The value `turboapu-vcn-clock-guard = 1` indicates that the X6000 route has a saved original.
+Check `turboapu-vcn-ready` independently. If the route fails, `x6000-clock-route-failed`
+keeps the mixed bridge offline. A successful install alone does not validate runtime calls.
+Avoid profiling requests that force GPU clocks on unpatched systems, including Balanced.
+Validate graphics and media on an isolated test system with a known bootable fallback before
+testing the profiling path.
+
 ## 3. Offline Forensics from a Mounted Test Disk
 When a test volume (e.g. `/Volumes/TestOS`) fails to boot or hangs before login:
 1. Check `/Volumes/TestOS/Library/Logs/DiagnosticReports/` for `.panic`, `.ips`, or `.gpuRestart` files.
@@ -53,3 +67,28 @@ sudo lldb -p $(pgrep -n VTEncoderXPCService) -b \
 Remember:
 - UBC patches in `DisplayPatches.cpp` must be **process-agnostic** (never gate on `current_proc()`).
 - Shared `AddrLib` / `dyld_shared_cache` patches shared by Metal and VA drivers must use non-destructive instructions (e.g. `cmp reg, reg`) rather than overwriting one family constant with another.
+
+## SMU12 clock policy
+
+Use `taperf=0` for Eco, `taperf=1` for Balanced (default) or `taperf=2` for
+Extreme. The numeric argument takes precedence. For compatibility the driver
+also reads `-taperf=N` from the boot arguments in `IODeviceTree:/chosen`.
+If the old value is unavailable or unrecognized the driver keeps Balanced.
+When upgrading, check for a previously ineffective `-taperf=2` in your EFI.
+The higher minimum may increase power use.
+
+Compare the same driver and workload on AC, changing only the profile.
+Keep a bootable backup for testing. Inspect the following after startup and
+again after waking the machine.
+
+```sh
+ioreg -l -w0 | grep '"turboapu-smu12-policy"'
+```
+
+`turboapu-smu12-policy` records the latest SMU12 request in both builds.
+`min`, `max`, and `targetMin` are MHz. Check that `getMin`, `getMax`,
+`setMin`, and `setMax` all returned zero. A value of 11 can mean the
+request was skipped or unsupported. A zero result acknowledges a request.
+Actual clock speeds still vary with firmware policy, load and temperature.
+At a 1600 MHz maximum with a sufficiently low firmware minimum, Balanced
+requests 800 MHz and Extreme requests 1200 MHz. No profile raises the ceiling.
