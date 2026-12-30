@@ -69,21 +69,36 @@ bool PciDevice::probe() { return true; }
 struct KernelPatcher {};
 struct Config {
     bool forceIgpu = false;
+    bool disableRdna2 = false;
     static Config current() { return {}; }
 };
+struct Backend {
+    virtual ~Backend() = default;
+    virtual void processPatcher(KernelPatcher&) = 0;
+};
+namespace Rdna2Gfx103 {
+constexpr uint32_t kGcBase0 = 0x2000U;
+constexpr uint32_t kGcmcVmFbLocationOffset = 0x096BU;
+struct Rdna2Gfx103Backend : Backend {
+    static Rdna2Gfx103Backend& singleton() { static Rdna2Gfx103Backend backend; return backend; }
+    void configure(const PciDevice&) {}
+    bool init() { return false; }
+    void processPatcher(KernelPatcher&) override {}
+};
+}
 namespace VegaGfx9 {
-struct VegaGfx9Backend {
+struct VegaGfx9Backend : Backend {
     unsigned configured = 0, initialized = 0, patched = 0;
     static VegaGfx9Backend& singleton() { static VegaGfx9Backend backend; return backend; }
     void configure(const PciDevice& device) { assert(device.isMmioReady()); ++configured; }
     bool init() { ++initialized; return true; }
-    void processPatcher(KernelPatcher&) { ++patched; }
+    void processPatcher(KernelPatcher&) override { ++patched; }
 };
 }
 struct Controller {
     PciDevice pciDevice;
     HardwareProfile hwProfile;
-    VegaGfx9::VegaGfx9Backend* activeBackend = nullptr;
+    Backend* activeBackend = nullptr;
     static Controller& singleton() { static Controller c; return c; }
     const PciDevice& pci() const { return pciDevice; }
     void onPatcherLoad(KernelPatcher&);
