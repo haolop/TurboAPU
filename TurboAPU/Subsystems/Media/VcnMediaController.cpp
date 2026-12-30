@@ -1075,15 +1075,26 @@ bool findStrippedVcn2RingPair(mach_vm_address_t slide, size_t size, mach_vm_addr
         return false;
     }
     // Verify TTL/IPI indirections uniquely in the stripped image.
+    // submitFrame and ipi_vcn_create_queue have one encoding on 13.6.7/14.3 and
+    // another on 14.8.9/15+/26+; both pairs are mutually exclusive and unique.
     size_t dummy = 0;
-    return countUniqueBytes(base, size,
+    const bool hasSubmit =
+        countUniqueBytes(base, size,
+                         "\x89\xf6\x89\xd2\x48\xc1\xe6\x05\x4c\x01\xf6\x48\x8b\xb4\xd6\x78\x09\x00\x00",
+                         dummy) == 1U ||
+        countUniqueBytes(base, size,
+                         "\x89\xf6\x89\xd2\x48\xc1\xe6\x05\x48\x01\xde\x48\x8b\xb4\xd6\x78\x09\x00\x00",
+                         dummy) == 1U;
+    const bool hasCreate =
+        countUniqueBytes(base, size,
+                         "\x48\x89\x74\x1a\x08\xc7\x01\x09\x00\x00\x00\x41\x8b\x56\x04\x89\x51\x04\x49\x89\x0f",
+                         dummy) == 1U ||
+        countUniqueBytes(base, size,
+                         "\xc7\x01\x09\x00\x00\x00\x41\x8b\x57\x04\x89\x51\x04\x48\x8b\x55\xd0\x48\x89\x0a",
+                         dummy) == 1U;
+    return hasSubmit && hasCreate &&
+           countUniqueBytes(base, size,
                             "\x41\x89\xd6\x41\x89\xf7\x89\xf2\x44\x89\xf6\x48\xc1\xe2\x05\x48\x01\xda\x48\x8b\xb4\xf2\x78\x09\x00\x00",
-                            dummy) == 1U &&
-           countUniqueBytes(base, size,
-                            "\x89\xf6\x89\xd2\x48\xc1\xe6\x05\x4c\x01\xf6\x48\x8b\xb4\xd6\x78\x09\x00\x00",
-                            dummy) == 1U &&
-           countUniqueBytes(base, size,
-                            "\x48\x89\x74\x1a\x08\xc7\x01\x09\x00\x00\x00\x41\x8b\x56\x04\x89\x51\x04\x49\x89\x0f",
                             dummy) == 1U &&
            countUniqueBytes(base, size, "\x48\x8b\x76\x08\xff\x54\x08\x48", dummy) == 1U &&
            countUniqueBytes(base, size, "\x48\x8b\x76\x08\xff\x54\x08\x50", dummy) == 1U &&

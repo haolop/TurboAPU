@@ -908,6 +908,123 @@ def verify_vcn_recovery(data: bytes) -> list[str]:
     return failures
 
 
+def verify_stripped_vcn2_ring_pair(data: bytes) -> list[str]:
+    """Verify the stripped macOS 13/14 VCN2 decode ring fallback signatures."""
+    failures: list[str] = []
+    # Extract X5000HWLibs __TEXT segment
+    _, _, _, _, ncmds, _, _, _ = struct.unpack_from("<IIIIIIII", data, 0)
+    off = 32
+    hwlibs_fo = None
+    x6_fo = None
+    for _ in range(ncmds):
+        cmd, cmdsize = struct.unpack_from("<II", data, off)
+        if cmd == 0x80000035:
+            _, foff, no, _ = struct.unpack_from("<QQII", data, off + 8)
+            end = data.find(b"\x00", off + no)
+            name = data[off + no:end].decode("ascii", "ignore")
+            if name == HWLIBS:
+                hwlibs_fo = foff
+            elif name == "com.apple.kext.AMDRadeonX6000":
+                x6_fo = foff
+        off += cmdsize
+    if hwlibs_fo is None or x6_fo is None:
+        return ["stripped-vcn2: missing HWLibs or X6000 fileset"]
+
+    _, _, _, _, nc, _, _, _ = struct.unpack_from("<IIIIIIII", data, hwlibs_fo)
+    co = hwlibs_fo + 32
+    text = b""
+    for _ in range(nc):
+        c, cs = struct.unpack_from("<II", data, co)
+        if c == 0x19:
+            sn = data[co + 8:co + 24].rstrip(b"\x00").decode("ascii", "ignore")
+            _, _, sf, ssz = struct.unpack_from("<QQQQ", data, co + 24)
+            if sn == "__TEXT":
+                text = data[sf:sf + ssz]
+                break
+        co += cs
+    if not text:
+        return ["stripped-vcn2: missing HWLibs __TEXT"]
+
+    init_prol = bytes.fromhex("554889e541574156415453488b4708")
+    rst_prol = bytes.fromhex("554889e54156534889fb488b7f08")
+    rst_tag = bytes.fromhex("be01000000ba69020000")
+    init_size = bytes.fromhex("8b77540faf775848897718")
+    init_ptr = bytes.fromhex("48894338")
+    pair_delta = 0x196
+    rst_tag_off = 0x19
+
+    pairs: list[int] = []
+    pos = 0
+    while True:
+        idx = text.find(init_prol, pos)
+        if idx == -1:
+            break
+        pos = idx + 1
+        rst = idx + pair_delta
+        if idx < 0x100 or rst + rst_tag_off + len(rst_tag) > len(text):
+            continue
+        if text[rst:rst + len(rst_prol)] != rst_prol:
+            continue
+        if text[rst + rst_tag_off:rst + rst_tag_off + len(rst_tag)] != rst_tag:
+            continue
+        win = text[idx - 0x100:idx]
+        if win.count(init_size) == 1 and win.count(init_ptr) == 1 and win.find(init_ptr) > win.find(init_size):
+            pairs.append(idx)
+    if len(pairs) != 1:
+        failures.append(f"stripped-vcn2: expected 1 hw_init/hw_reset pair, got {len(pairs)} ({[hex(p) for p in pairs]})")
+
+    ttl_notify = bytes.fromhex("4189d64189f789f24489f648c1e2054801da488bb4f278090000")
+    ttl_sub_13 = bytes.fromhex("89f689d248c1e6054801de488bb4d678090000")
+    ttl_sub_14 = bytes.fromhex("89f689d248c1e6054c01f6488bb4d678090000")
+    ipi_crt_13 = bytes.fromhex("c70109000000418b5704895104488b55d048890a")
+    ipi_crt_14 = bytes.fromhex("4889741a08c70109000000418b560489510449890f")
+    for label, pat in [
+        ("notifyEngine", ttl_notify),
+        ("ipiVcnStartQueue", bytes.fromhex("488b7608ff540848")),
+        ("ipiVcnStopQueue", bytes.fromhex("488b7608ff540850")),
+        ("ipi_vcn_submit_frame", bytes.fromhex("488b7608ff540838")),
+    ]:
+        if text.count(pat) != 1:
+            failures.append(f"stripped-vcn2: {label} expected 1 hit, got {text.count(pat)}")
+    if (text.count(ttl_sub_13) == 1) == (text.count(ttl_sub_14) == 1):
+        failures.append("stripped-vcn2: submitFrame encoding not uniquely matched")
+    if (text.count(ipi_crt_13) == 1) == (text.count(ipi_crt_14) == 1):
+        failures.append("stripped-vcn2: ipi_vcn_create_queue encoding not uniquely matched")
+
+    # Verify allocateHWChannels REX-independent +0xC0/+0x130 stores in X6000
+    x6_segs: list[tuple[int, int, int]] = []
+    _, _, _, _, x6_nc, _, _, _ = struct.unpack_from("<IIIIIIII", data, x6_fo)
+    x6_co = x6_fo + 32
+    for _ in range(x6_nc):
+        c, cs = struct.unpack_from("<II", data, x6_co)
+        if c == 0x19:
+            sv, ss, sf, _ = struct.unpack_from("<QQQQ", data, x6_co + 24)
+            x6_segs.append((sv, ss, sf))
+        x6_co += cs
+    x6_bounds = get_kext_symbol_bounds(data, "com.apple.kext.AMDRadeonX6000")
+    alloc_sym = "__ZN30AMDRadeonX6000_AMDVCN2HWEngine18allocateHWChannelsEv"
+    if alloc_sym not in x6_bounds:
+        failures.append(f"stripped-vcn2: missing {alloc_sym}")
+    else:
+        va_start, sym_size = x6_bounds[alloc_sym]
+        fstart = next((sf + (va_start - sv) for sv, ss, sf in x6_segs if sv <= va_start < sv + ss), None)
+        if fstart is None:
+            failures.append(f"stripped-vcn2: unmapped {alloc_sym}")
+        else:
+            fn = data[fstart:fstart + min(sym_size, 0x80)]
+            has_c0 = any(
+                fn[i] in (0x4C, 0x4D) and fn[i + 1] == 0x89 and fn[i + 3:i + 7] == b"\xc0\x00\x00\x00"
+                for i in range(max(0, len(fn) - 6))
+            )
+            has_130 = any(
+                fn[i] in (0x48, 0x49) and fn[i + 1] == 0x89 and fn[i + 3:i + 7] == b"\x30\x01\x00\x00"
+                for i in range(max(0, len(fn) - 6))
+            )
+            if not (has_c0 and has_130):
+                failures.append(f"stripped-vcn2: allocateHWChannels missing +0xC0={has_c0}/+0x130={has_130}")
+    return failures
+
+
 def verify_routes(data: bytes, routes: list[tuple[str, str, str, bool]], os_name: str) -> tuple[list[str], int]:
     """Verifies that routed symbols fit their trampoline jump and do not relocate RIP-relative ops."""
     by_bundle = {bundle: get_kext_symbol_bounds(data, bundle) for bundle in _ROUTE_KEXTS}
@@ -1069,6 +1186,8 @@ def main() -> int:
             pattern_failures.extend(verify_vcn_recovery(blob))
             source = project_root / "TurboAPU/Subsystems/Media/VcnMediaController.cpp"
             pattern_failures.extend(verify_vcn_code(blob, source.read_text()))
+        if os_name.startswith(("macOS 13.", "macOS 14.")):
+            pattern_failures.extend(verify_stripped_vcn2_ring_pair(blob))
         gfxoff_offset = read_gfxoff_offset(blob, "com.apple.kext.AMDRadeonX5000")
         expected_gfxoff = GFXOFF_OFFSET_BY_OS.get(os_name)
         gfxoff_ok = gfxoff_offset is not None and gfxoff_offset == expected_gfxoff

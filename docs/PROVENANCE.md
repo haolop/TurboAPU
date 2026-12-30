@@ -92,8 +92,9 @@ samples (`13.6.7`, `14.3`, `14.8.9`, `15.8.1`) contain a unique paired
 `(hw_init_ring, hw_reset_ring)` separated by `+0x196` (`0x8418a/0x84320` on `13.6.7`/`14.3`,
 `0x91427/0x915bd` on `14.8.9`, `0x904cb/0x90661` on `15.8.1`, while VCN 3.0 has no paired
 reset routine within `+0x200`). `findStrippedVcn2RingPair()` requires uniqueness plus the
-6 TTL/IPI indirection signatures (all 6 match uniquely on `14.8.9`; `13.6.7`/`14.3` skip
-gracefully until their remaining two indirection encodings are added). `allocateHWChannels`
+6 TTL/IPI indirection signatures (all 6 match uniquely on `13.6.7`, `14.3`, and `14.8.9`,
+using mutually exclusive encodings for `AmdTtlServices::submitFrame` — `add rsi, rbx` on
+`13.6.7`/`14.3` vs. `add rsi, r14` on `14.8.9`+ — and `_ipi_vcn_create_queue`). `allocateHWChannels`
 stores the first channel at `+0xC0` and ring table at `+0x130` across all versions using
 REX-encoded `mov` (`r15/r14` on `13.6.7`, `rbx/r14` on `14.x`, `rbx/r15` on `15+/26+`).
 
