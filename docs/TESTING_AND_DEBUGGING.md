@@ -36,6 +36,33 @@ If `./macos-samples/` is not populated, `verify-kc` and `verify-dyld` skip missi
   - [ ] HDMI / DP audio output
   - [ ] VideoToolbox / browser hardware decode & encode, Metal / Chromium without `gpuRestart`
 
+### BAR5 mapping at startup
+
+Vega GFX9 uses BAR5 to read the framebuffer offset before enabling acceleration.
+Check the APU's properties and confirm Metal support on the same boot.
+
+```sh
+ioreg -l -w0 | grep -E '"turboapu-(bar5-retry|bar5-offset|bar5-wait-ms|status|sub-accelx5000)"'
+system_profiler SPDisplaysDataType
+```
+
+- An initial success normally leaves the `turboapu-bar5-*` properties absent.
+- `turboapu-bar5-retry = "1"` means the first mapping request returned no object.
+- `turboapu-bar5-offset` appears when the first register read returned `0xffffffff`.
+  `recovered` means a later read succeeded. `unreadable` means the driver ran out
+  of retries. A zero offset is valid and allows startup to continue.
+- `turboapu-bar5-wait-ms` records cumulative requested sleep across both stages.
+  Mapping and reading share up to eight retries (1, 3, 7, 15, 31, 63, 127 or
+  255 ms cumulative). Actual elapsed time can differ. Check for `vega-gfx9-active`,
+  an active X5000 route and Metal support to confirm recovery.
+- `vega-gfx9-mmio-unavailable` means the driver skipped the backend. Check
+  `turboapu-bar5-offset` for a read failure. Other causes include a missing
+  mapping, a missing virtual address or a mapping too short for the full
+  register. Collect the properties before rebooting.
+
+Run [the offline regression test](../Tests/README.md#quick-commands) to exercise
+resource timing and the failure paths without disrupting the running GPU.
+
 ### Stable clock routing
 
 Run `make test` for provider selection, incompatible client sizes, missing handlers and

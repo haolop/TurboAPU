@@ -8,6 +8,7 @@ Run from the repository root:
 
 ```bash
 make test         # Run C++17 host tests and offline benchmark checks (runs gen-patches first)
+SANITIZE=1 python3 -B Tests/bar5/replay.py  # Run BAR5 startup tests with ASan and UBSan
 make uma-probe    # Build the optional macOS 4K hardware decode and Metal probe
 make uma-textures # Build the optional private texture lifetime probe (macOS, UMA telemetry v2)
 make uma-experience # Build the optional AVKit, Dock and WebKit probe (macOS 14+)
@@ -55,6 +56,7 @@ collect a clean sample of the same build before comparing hit counts.
 | `test_display_patches.cpp` | User-space Metal & GL display patches | macOS 13–26 Metal & OpenGL dual-source patching via `DisplayPatches` |
 | `test_memory_fallback.cpp` | Low-UMA (`< 1 GiB`) memory fallback & GART sizing | Threshold detection, `computeLowUmaGartSize` (25% RAM, 256 MiB aligned, `[1 GiB, 4 GiB]` clamp), strict `onlyNonVisible` enforcement, visible-pool deferral on low UMA, normal-UMA ordering |
 | `test_memory_policy.cpp` | X5000 unified-memory policy & GL budget patch | Placement, residency, budget limits, cache ownership, release scopes, address-space isolation, registry hashing, PTE statistics and GL signatures |
+| [`bar5/replay.py`](bar5/replay.py) | Offline Vega GFX9 startup and address conversion | Simulates delayed PCI resources and offset reads, the shared retry budget, persistent read failure, valid zero offsets, invalid mappings, register bounds, caching and dual-GPU selection. |
 | [`uma_dma/replay.py`](uma_dma/replay.py) | Offline X5000 DMA page-table updates | 128 cases cover batch sizes around the 256-entry limit, native fallback, pool changes, thread ownership and nested unmaps across VM contexts. |
 | `bench_uma_lookup.py` | Optional host microbenchmark | Timed unmap lookup with matched synthetic mappings in the tagged and checkout implementations |
 | `gen_patches.py` | Patch table generator & drift check | Compiles `Specs/user_patches_gfx9.json` into `UserPatchesGfx9.generated.hpp` (`--check` used in CI) |

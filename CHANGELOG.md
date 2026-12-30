@@ -14,6 +14,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Added guarded reuse of idle, same-task texture mappings with native wire accounting. Mapped textures over 4 MiB through 24 MiB share at most three slots and 48 MiB. They cannot evict 4K entries from the existing cache.
 
 ### Fixed
+- Retry BAR5 mapping and framebuffer offset reads that return `0xffffffff` at startup. Both share a 255 ms sleep budget. Skip Vega GFX9 acceleration if the offset remains unavailable.
 - Waited for MP1 SMU firmware readiness (`smu12WaitForFwLoaded`) and retried `smu12PowerUpConfig` once on failure during SMU12 S3 wake events (`kSmuEventPowerUp` / `kSmuEventReinitialise`), with `-tadbg` diagnostics exposed via `turboapu-s3-smu-stats` (`HwLibsPatcher`).
 - Check the texture backing type before reading its alignment and reuse a single mapping count during cache admission.
 - Flush pending UMA page-table clears before the native DMA update ends. Use native unmaps when the submission boundary cannot be verified.

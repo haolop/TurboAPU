@@ -169,12 +169,18 @@ void Controller::onPatcherLoad(KernelPatcher& patcher) {
     }
 
     if (hwProfile.architecture == ApuArchitecture::VegaGfx9) {
+        // X5000 needs a readable framebuffer offset before any backend services start.
+        if (!pciDevice.mapMmio()) {
+            activeBackend = nullptr;
+            SYSLOG("TurboAPU", "VegaGfx9 disabled: BAR5 framebuffer offset unavailable");
+            pciDevice.publishDiagnostics(hwProfile, "vega-gfx9-mmio-unavailable");
+            return;
+        }
         auto& backend = VegaGfx9::VegaGfx9Backend::singleton();
         backend.configure(pciDevice);
         if (backend.init()) {
-            activeBackend = &backend;
-            pciDevice.mapMmio();
             hwProfile     = refineApuProfileWithDevRevision(hwProfile, pciDevice.readDevRevision());
+            activeBackend = &backend;
             SYSLOG("TurboAPU",
                    "APU=%s (0x%04X rev 0x%02X devRev 0x%X) DCN=%s VCN=%s extGPU=%d extAmdX6000=%d",
                    hwProfile.name, pciDevice.deviceId(), pciDevice.pciRevision(), pciDevice.readDevRevision(),
