@@ -10,6 +10,7 @@
 #include <Headers/kern_devinfo.hpp>
 #include <Headers/kern_iokit.hpp>
 #include <Headers/kern_util.hpp>
+#include <IOKit/IOLib.h>
 
 namespace TurboAPU {
 
@@ -101,27 +102,70 @@ bool PciDevice::probe() {
 
 bool PciDevice::mapMmio(uint32_t fbOffsetReg) {
     if (isMmioReady()) {
-        return true;
+        return fbOffsetReg < mmioMap->getLength() / sizeof(uint32_t);
     }
     if (pciDev == nullptr) {
         return false;
     }
     pciDev->setMemoryEnable(true);
     pciDev->setBusMasterEnable(true);
-    mmioMap = pciDev->mapDeviceMemoryWithRegister(kPciBar5Offset, kIOMapInhibitCache | kIOMapAnywhere);
-    if (mmioMap == nullptr) {
-        SYSLOG("TurboAPU", "Failed to map BAR5 MMIO");
+
+    // PCI resources and the framebuffer offset can become ready separately.
+    // Share one startup budget since further matching may depend on this callback returning.
+    uint32_t waitMs = 0;
+    uint32_t delayMs = 1;
+    auto waitForRetry = [&]() {
+        if (delayMs > 128) {
+            return false;
+        }
+        IOSleep(delayMs);
+        waitMs += delayMs;
+        delayMs *= 2;
+        return true;
+    };
+
+    constexpr auto options = kIOMapInhibitCache | kIOMapAnywhere;
+    auto* map = pciDev->mapDeviceMemoryWithRegister(kPciBar5Offset, options);
+    const bool retryMap = map == nullptr;
+    while (map == nullptr && waitForRetry()) {
+        map = pciDev->mapDeviceMemoryWithRegister(kPciBar5Offset, options);
+    }
+
+    bool initiallyUnreadable = false;
+    uint32_t rawFbOff = UINT32_MAX;
+    if (map != nullptr) {
+        auto* ptr = reinterpret_cast<volatile uint32_t*>(map->getVirtualAddress());
+        if (ptr == nullptr || fbOffsetReg >= map->getLength() / sizeof(uint32_t)) {
+            map->release();
+        } else {
+            mmioMap = map;
+            mmioPtr = ptr;
+            rawFbOff = readReg32(fbOffsetReg);
+            initiallyUnreadable = rawFbOff == UINT32_MAX;
+            while (rawFbOff == UINT32_MAX && waitForRetry()) {
+                rawFbOff = readReg32(fbOffsetReg);
+            }
+        }
+    }
+
+    if (igpuEntry != nullptr && waitMs != 0) {
+        if (retryMap) {
+            igpuEntry->setProperty("turboapu-bar5-retry", "1");
+        }
+        if (initiallyUnreadable) {
+            igpuEntry->setProperty("turboapu-bar5-offset", rawFbOff == UINT32_MAX ? "unreadable" : "recovered");
+        }
+        igpuEntry->setProperty("turboapu-bar5-wait-ms", waitMs, 32);
+    }
+    if (rawFbOff == UINT32_MAX) {
+        if (initiallyUnreadable) {
+            SYSLOG("TurboAPU", "BAR5 framebuffer offset read 0xFFFFFFFF with no retries left");
+            unmapMmio();
+        }
         return false;
     }
-    mmioPtr = reinterpret_cast<volatile uint32_t*>(mmioMap->getVirtualAddress());
-    if (mmioPtr == nullptr) {
-        unmapMmio();
-        return false;
-    }
-    const uint32_t rawFbOff = readReg32(fbOffsetReg);
-    if (rawFbOff != 0xFFFFFFFFU) {
-        cachedFbOffset = static_cast<uint64_t>(rawFbOff & 0xFFFFFFU) << 24U;
-    }
+    // Zero is a valid offset. Keep the existing live read for a zero cache.
+    cachedFbOffset = static_cast<uint64_t>(rawFbOff & 0xFFFFFFU) << 24U;
     DBGLOG("TurboAPU", "PciDevice: mapped BAR5 MMIO, fbOffset=0x%llX", cachedFbOffset);
     return true;
 }
@@ -154,7 +198,7 @@ uint32_t PciDevice::readReg32(uint32_t regIndex) const {
     if (!isMmioReady()) {
         return 0xFFFFFFFFu;
     }
-    if (static_cast<uint64_t>(regIndex) * sizeof(uint32_t) >= mmioMap->getLength()) {
+    if (regIndex >= mmioMap->getLength() / sizeof(uint32_t)) {
         return 0xFFFFFFFFu;
     }
     return mmioPtr[regIndex];
@@ -164,7 +208,7 @@ void PciDevice::writeReg32(uint32_t regIndex, uint32_t value) const {
     if (!isMmioReady()) {
         return;
     }
-    if (static_cast<uint64_t>(regIndex) * sizeof(uint32_t) >= mmioMap->getLength()) {
+    if (regIndex >= mmioMap->getLength() / sizeof(uint32_t)) {
         return;
     }
     mmioPtr[regIndex] = value;
