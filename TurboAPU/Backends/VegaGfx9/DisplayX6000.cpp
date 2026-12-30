@@ -48,6 +48,7 @@ mach_vm_address_t gOrgDetectAllDisplays   = 0;
 mach_vm_address_t gOrgIh40InitHardware    = 0;
 mach_vm_address_t gOrgIrqMgrWriteReg      = 0;
 mach_vm_address_t gOrgMessageAccelerator  = 0;
+mach_vm_address_t gOrgNotify              = 0;
 mach_vm_address_t gOrgDoGpuPanic          = 0;
 mach_vm_address_t gOrgDpReceiverPowerCtrl = 0;
 mach_vm_address_t gOrgReportLinkCaps      = 0;
@@ -74,7 +75,8 @@ uint32_t gDetectLinkLogCount     = 0;
 uint32_t gEstBootDispLogCount    = 0;
 uint32_t gDetectAllDispLogCount  = 0;
 uint32_t gDpPwrCtrlLogCount      = 0;
-uint32_t gReportLinkCapsLogCount = 0;
+uint32_t gReportLinkCapsLogCount    = 0;
+uint32_t gSurpriseRemovalSuppressed = 0;
 
 IOLock* gTimingLock              = nullptr;
 char gTimingBuf[2048] {};
@@ -260,6 +262,32 @@ uint32_t wrapPowerUp(void* self) {
     AudioDcn::onControllerPowerUp();
     Backlight::onControllerPowerUp();
     return ret;
+}
+
+IOReturn wrapNotify(void* self, uint32_t event, void* arg) {
+    // _AmdControllerEvent value 7 is raised exclusively by
+    // AmdRegisterAccess::validateHwState() on persistent 0xFFFFFFFF MMIO reads
+    // (e.g., DarkWake -> lid-open before TTL::powerUp()). It clears m_flags bit
+    // 0x08 (isHwAttached) and calls DAL::surpriseRemoval(), latching the
+    // controller offline. Suppress it only for the matched integrated APU so
+    // Thunderbolt eGPUs and AMD dGPUs retain hot-unplug handling.
+    constexpr uint32_t kControllerEventSurpriseRemoval = 7U;
+    if (event == kControllerEventSurpriseRemoval && self != nullptr) {
+        auto* const ctrl = static_cast<const IOService*>(self);
+        auto* const igpu = Controller::singleton().pci().igpu();
+        if (igpu != nullptr && ctrl->getProvider() == igpu) {
+            const uint32_t n = __atomic_fetch_add(&gSurpriseRemovalSuppressed, 1U, __ATOMIC_RELAXED);
+            if (n < 4U) {
+                SYSLOG("TurboAPU", "DisplayX6000: suppressed surpriseRemoval notify(7) #%u on integrated APU",
+                       n + 1U);
+            }
+            return kIOReturnSuccess;
+        }
+    }
+    if (gOrgNotify != 0) {
+        return reinterpret_cast<IOReturn (*)(void*, uint32_t, void*)>(gOrgNotify)(self, event, arg);
+    }
+    return kIOReturnSuccess;
 }
 
 IOReturn wrapMessageAccelerator(void* self, uint32_t reqType, void* arg0, void* arg1, void* arg2) {
@@ -721,6 +749,9 @@ void DisplayX6000::processFramebuffer(KernelPatcher& patcher, size_t id, mach_vm
                      size);
     tx.routeRequired(id, "__ZN34AMDRadeonX6000_AmdRadeonController7powerUpEv",
                      reinterpret_cast<mach_vm_address_t>(wrapPowerUp), gOrgPowerUp, slide, size);
+    PatchUtils::routeSymbolSafe(patcher, id,
+                                "__ZN34AMDRadeonX6000_AmdRadeonController6notifyE19_AmdControllerEventPv",
+                                reinterpret_cast<mach_vm_address_t>(wrapNotify), gOrgNotify, slide, size);
     if (Config::current().suppressGpuFatal) {
         PatchUtils::routeSymbolSafe(patcher, id, "__ZN34AMDRadeonX6000_AmdRadeonController10doGPUPanicEPKcz",
                                     reinterpret_cast<mach_vm_address_t>(wrapDoGpuPanic), gOrgDoGpuPanic, slide, size);

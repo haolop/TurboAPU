@@ -5,6 +5,8 @@ All notable changes to `TurboAPU` are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [0.7.6] - Unreleased
+### Fixed
+- Suppressed false-positive `AmdRadeonController::notify(7)` (`DAL::surpriseRemoval()`) on the matched integrated APU so transient pre-`TTL::powerUp()` `0xFFFFFFFF` MMIO reads after an intermediate `DarkWake` no longer latch `isHwAttached` (`0x5F18` bit `0x08`) offline (`DisplayX6000`). Other events (`doWake`, `doSleep`, `setDisplayMode`) and non-APU controllers (eGPUs / AMD dGPUs) remain unaffected.
 
 ## [0.7.5] - 2026-12-31
 ### Added

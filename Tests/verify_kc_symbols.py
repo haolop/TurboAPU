@@ -145,6 +145,7 @@ X6000FB_DEFINED_SYMBOLS = [
     "__ZN38AMDRadeonX6000_AmdRadeonControllerNavi11isPoweredUpEv",
     "__ZN38AMDRadeonX6000_AmdRadeonControllerNavi19setupBootWatermarksEv",
     "__ZN34AMDRadeonX6000_AmdRadeonController7powerUpEv",
+    "__ZN34AMDRadeonX6000_AmdRadeonController6notifyE19_AmdControllerEventPv",
     "__ZN34AMDRadeonX6000_AmdRadeonController10doGPUPanicEPKcz",
     "__ZNK34AMDRadeonX6000_AmdRadeonController18messageAcceleratorE25_eAMDAccelIOFBRequestTypePvS1_S1_",
     "__ZNK30AMDRadeonX6000_AmdAgdcServices13getVendorInfoEP16AGDCVendorInfo_tm",
