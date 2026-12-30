@@ -23,7 +23,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Check the texture backing type before reading its alignment and reuse a single mapping count during cache admission.
 - Flush pending UMA page-table clears before the native DMA update ends. Use native unmaps when the submission boundary cannot be verified.
 - Routed stable-clock requests from borrowed X6000 shared clients through the owning X5000 accelerator's handler. This addresses a kernel panic during GPU profiling on the VCN2 bridge. Native X6000 providers keep their original handler.
-- Restarted stopped VCN2 companion queues inside `wrapEngineReset()` before `resetHardwareAndReplay()` replays pending command buffers, preventing post-replay `startQueue()` from re-initializing the ring and zeroing `WPTR` (which caused endless `VCN0Dec` reset loops and `WindowServer` watchdog panics). Consumes `gReplayStoppedQueues` once per reset and propagates `startQueue()` / IRQ-enable failures into the reset result (`VcnMediaController`).
+- Clear stale VCN2 decode descriptors on Sequoia and Tahoe after successful initialization and before reset (verified on 15.8.4, 15.8.5, and 26.7.5), with a stripped byte-pattern fallback covering macOS 14.8.9 and safe fallback on unknown/earlier builds. Both clears require a verified, drained APU queue and skip recovery. Initialization also requires a zero write index. Added live clear counters and a [regression procedure](docs/VCN2_MEDIA_BRIDGE.md#decode-ring-reuse-on-tahoe).
+- Restore VCN2 queues and timestamp interrupts inside the engine reset, before the scheduler replays pending commands. Preserve shared queue reference counts and clear a matching MMHUB fault only after successful recovery.
+- Build fence-only VCN2 packets with the native decode or encode commands. Check the generated NOPs, timestamp and unchanged template fields before submission.
 - Fixed GPU profile selection. Use `taperf=0`, `taperf=1` or `taperf=2`. The legacy `-taperf=N` spelling is supported through the device tree. Previous versions read the dashed argument as a boolean and selected Balanced.
 
 ### Developer tools

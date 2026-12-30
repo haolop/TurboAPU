@@ -50,6 +50,38 @@ Avoid profiling requests that force GPU clocks on unpatched systems, including B
 Validate graphics and media on an isolated test system with a known bootable fallback before
 testing the profiling path.
 
+### VCN2 decode ring regression
+
+On an isolated macOS 26.7.5 (25G450) test boot, use a known bootable fallback.
+The original workload can stall the GPU and cause a restart. Close other video
+workloads and use a fresh output directory for each trial. The default command
+only compiles the worker.
+
+```sh
+python3 Tools/vcn_repro/trial.py
+kmutil showloaded -b io.github.weachy.TurboAPU
+sysctl debug.turboapu_vcn
+python3 Tools/vcn_repro/trial.py --isolated-test --expect-driver "$DRIVER_UUID" --output build/vcn-trial-01
+sysctl debug.turboapu_vcn
+```
+
+Set `DRIVER_UUID` to the UUID of the intended build and confirm it matches
+the loaded version. The untraced trial requires 45 rounds, 180 closed decode
+sessions and all 260 hardware H.264 encode outputs. Both `ring_clears` and
+`reset_ring_clears` should advance by 180 on an idle machine. The trial checks
+for new GPU restart reports and checks the recovery counters when available.
+Inspect the worker logs, `result.json` and the kernel log for VCN0Dec or MMHUB
+errors. A session taking more than 0.3 seconds stops the trial even if it
+closed normally. Record that attempt separately from any completed run.
+
+A run with zero recovery counters exercises normal queue turnover only.
+For reset coverage, `make test` runs the reset and commit wrappers with
+mocked hardware callbacks and checks selected events from an earlier
+25G450 fault in `Tests/vcn_repro/cause-01.txt`. A reset can write the
+submitted stamp into the writeback field. To confirm real recovery, look
+for subsequent frames completing and check for recurring faults. A matching
+writeback or an increase in `fence_replays` alone cannot establish progress.
+
 ## 3. Offline Forensics from a Mounted Test Disk
 When a test volume (e.g. `/Volumes/TestOS`) fails to boot or hangs before login:
 1. Check `/Volumes/TestOS/Library/Logs/DiagnosticReports/` for `.panic`, `.ips`, or `.gpuRestart` files.

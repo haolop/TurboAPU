@@ -1,0 +1,20 @@
+# Selected columns from the 25G450 UX5 capture, ordered by trace time in ns.
+# Original line, timestamp, probe and selected key=value fields. Hex stamps, decimal words.
+186137 170452744273 PTE op=2 n=1 b=000000000
+186139 170452778867 RANGE unmap=1 va=400100000 bytes=331000
+186140 170452785941 DMA sw=40f3d hw=7747a
+194399 171258197443 DMA sw=41074 hw=775fd
+194400 171258201291 BARRIER event=410740000000f,ffffffff
+194401 171258285719 SEND vm=6 stamp=2842 words=176 flags=0 dmawb=775fd
+194402 171258318230 FRAME vm=6 stamp=2842 ib=400010000 words=176
+201789 171298182742 DMA sw=41091 hw=7761a
+201800 171298217988 BARRIER event=410910000000f,ffffffff
+201801 171298287188 SEND vm=6 stamp=2843 words=224 flags=0 dmawb=7761a
+201802 171298319368 FRAME vm=6 stamp=2843 ib=400030000 words=224
+201808 171298935733 WB sent=2843 wb=2606
+202020 177847745231 FAULT va=400010000 vm=6 wr=0 client=29 status=603a31
+202025 177871735224 WB sent=2843 wb=2843
+202026 177874081600 SEND vm=0 stamp=2844 words=0 flags=22 dmawb=777e5
+202027 177874106867 SEND vm=0 stamp=2845 words=0 flags=22 dmawb=777e5
+# From first.log, pre-reset kernel report, lines 100-102
+101 CompletedTS = 0x00002841, SubmittedTS = 0x00002843

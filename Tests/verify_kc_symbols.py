@@ -115,6 +115,7 @@ TARGET_SYMBOLS = [
     b"__ZN26AMDRadeonX6000_AMDHWEngine5resetE18_eAMD_HW_RING_TYPEPj",
     b"__ZN29AMDRadeonX6000_AMDVCNHWEngine24enableTimestampInterruptEv",
     b"__ZN29AMDRadeonX6000_AMDVCNHWEngine9stopQueueE21eAMDAccelVideoChannel",
+    b"__ZN29AMDRadeonX6000_AMDVCNHWEngine10startQueueE21eAMDAccelVideoChannel",
     b"__ZN30AMDRadeonX6000_AMDVCN2HWEngine12initHardwareE21eAMDAccelVideoChannel",
 ]
 
@@ -536,9 +537,14 @@ PATTERN_GROUPS = [
 
 _ROUTE_CALL = re.compile(r"PatchUtils::routeSymbolSafe\s*\(([^;]+)\);", re.DOTALL)
 _TX_ROUTE_CALL = re.compile(r"\brouteRequired\s*\(([^;]+)\);", re.DOTALL)
+_RING_ROUTE = re.compile(
+    r'KernelPatcher::RouteRequest\s+\w+\s*\{\s*"(_queue_decode_2_0_hw_(?:init|reset)_ring)"'
+    r'\s*,\s*\w+\s*,\s*(\w+)\s*\}'
+)
+_RING_SYMBOLS = ("_queue_decode_2_0_hw_init_ring", "_queue_decode_2_0_hw_reset_ring")
 _ROUTE_KEXTS = (
     "com.apple.kext.AMDRadeonX5000",
-    "com.apple.kext.AMDRadeonX5000HWLibs",
+    HWLIBS,
     "com.apple.kext.AMDRadeonX6000",
     "com.apple.kext.AMDRadeonX6000HWServices",
     "com.apple.kext.AMDRadeonX6000HWLibs",
@@ -552,10 +558,13 @@ _ROUTE_KEXTS = (
 
 
 def parse_route_calls(source_root: pathlib.Path) -> list[tuple[str, str, str, bool]]:
-    """Extracts (filename, symbol, org_var, long_route) from every PatchUtils::routeSymbolSafe call."""
+    """Extract helper routes and the decoder ring RouteRequests for trampoline checks."""
     routes: list[tuple[str, str, str, bool]] = []
     for path in sorted(list(source_root.rglob("*.cpp")) + list(source_root.rglob("*.hpp"))):
         text = path.read_text(encoding="utf-8", errors="ignore")
+        # Lilu routeMultiple can use a 14-byte jump. Check the longest case.
+        for symbol, original in _RING_ROUTE.findall(text):
+            routes.append((path.name, symbol, original, True))
         for match in _ROUTE_CALL.finditer(text):
             call = match.group(1)
             sym_match = re.search(r'"([^"]+)"', call)
@@ -718,24 +727,217 @@ def verify_clock_bridge(data: bytes, routes: list[tuple[str, str, str, bool]]) -
     return [] if bodies[0] == bodies[1] else ["clock bridge shared-client implementation mismatch"]
 
 
-def verify_routes(data: bytes, routes: list[tuple[str, str, str, bool]]) -> tuple[list[str], int]:
+def verify_vcn_code(data: bytes, source: str) -> list[str]:
+    """Compare the driver's exact runtime guards against their KC symbols."""
+    prefix = r'matchesVcnCode\s*\(\s*patcher\s*,'
+    calls = re.findall(
+        prefix + r'\s*id\s*,\s*slide\s*,\s*size\s*,\s*'
+        r'"([^"]+)"\s*,\s*(0x[0-9a-fA-F]+|0)\s*,\s*"((?:\\x[0-9a-fA-F]{2})+)"\s*\)',
+        source,
+    )
+    if not calls or len(calls) != len(re.findall(prefix, source)):
+        return ["Incomplete VCN runtime checks parsed from VcnMediaController.cpp"]
+    failures = []
+    hwlibs = get_kext_symbol_bounds(data, HWLIBS)
+    x6000 = get_kext_symbol_bounds(data, "com.apple.kext.AMDRadeonX6000")
+    for symbol, offset, literal in calls:
+        bounds = x6000 if "AMDRadeonX6000_" in symbol else hwlibs
+        start, size = bounds.get(symbol, (0, 0))
+        delta = int(offset, 0)
+        pattern = bytes.fromhex(literal.replace("\\x", ""))
+        if size < delta + len(pattern) or not data.startswith(pattern, start + delta):
+            failures.append(f"VCN runtime check mismatch: {symbol}+{delta:#x}")
+    return failures
+
+
+def verify_vcn_commands(data: bytes, bounds: dict[str, tuple[int, int]]) -> list[str]:
+    """Follow the 25G450 TTL selector, size and builder tables for VCN2 replay."""
+    failures = []
+
+    def table(symbol, before, after, count, *, jumps=False):
+        # Both data lookups and switch dispatch use lea disp32(%rip), %rcx.
+        # Resolve the reference in the function so a matching but unused table
+        # elsewhere in the KC cannot satisfy this check.
+        base, size = bounds.get(symbol, (0, 0))
+        body = data[base:base + size]
+        prefix = bytes.fromhex(before + " 48 8d 0d")
+        start = body.find(prefix)
+        end = start + len(prefix) + 4
+        if start < 0 or not body.startswith(bytes.fromhex(after), end):
+            failures.append(f"VCN command table lookup missing in {symbol}")
+            return ()
+        addr = base + end + struct.unpack_from("<i", body, end - 4)[0]
+        if addr < 0 or addr + 4 * count > len(data):
+            failures.append(f"VCN command table out of range in {symbol}")
+            return ()
+        if not jumps:
+            return struct.unpack_from(f"<{count}I", data, addr)
+        # Jump entries are signed byte offsets relative to the table itself.
+        targets = tuple(addr + delta for delta in struct.unpack_from(f"<{count}i", data, addr))
+        if not all(base <= target < base + size for target in targets):
+            failures.append(f"VCN command jump outside {symbol}")
+            return ()
+        return targets
+
+    ids = table("__ZN14AmdTtlServices16queryCommandInfoE19AMD_SWIP_QUEUE_TYPEj"
+                "20AMD_TTL_COMMAND_TYPEP21_TtlCommandInfoOutput",
+                "83 f9 1c 73 79 49 63 c5", "8b 14 81", 0x1C)
+    for codec, nop, fence, stamp_offset in (
+        # Each command is (TTL selector, native ID, byte size).
+        ("decode", (0, 0x10001, 8), (2, 0x10003, 32), 4),
+        ("encode", (0x12, 0x30001, 4), (0x15, 0x30004, 16), 12),
+    ):
+        decode = codec == "decode"
+        prefix = f"_queue_{codec}_2_0_"
+        # Both native routines subtract the first command ID and bound the
+        # resulting index before using it to load a size or a branch target.
+        first_id = nop[1]
+        bias = struct.pack("<i", -first_id).hex()
+        count = 11 if decode else 13
+        limit = f"{count - 1:02x}"
+        sizes = table(prefix + "get_command_size",
+                      f"81 c7 {bias} 31 c0 83 ff {limit} 77 12 55 48 89 e5 48 63 c7",
+                      "8b 04 81", count)
+        branch = "22 04 00 00" if decode else "7f 02 00 00"
+        cases = table(prefix + "build_command",
+                      f"b8 {bias} 03 06 83 f8 {limit} 0f 87 {branch} 48 89 d3 49 89 f6",
+                      "48 63 04 81 48 01 c8 ff e0", count, jumps=True)
+        for slot, command, width in (nop, fence):
+            if ids and ids[slot] != command:
+                failures.append(f"VCN {codec} selector {slot:#x} expected ID {command:#x}")
+            if sizes and sizes[command - first_id] != width:
+                failures.append(f"VCN {codec} ID {command:#x} expected {width} bytes")
+        if not cases:
+            continue
+
+        # The NOP builder scales descriptor[2] by 8 or 4 before clearing the
+        # output, then writes 0x053f per decode pair or zero per encode word.
+        scale = "03" if decode else "02"
+        store = "66 c7 04 c3 3f 05" if decode else "c7 04 83 00 00 00 00"
+        clear = bytes.fromhex(f"41 8b 76 08 48 c1 e6 {scale} 48 89 df e8")
+        loop_back = "ee" if decode else "ed"
+        fill = bytes.fromhex(f"31 c0 {store} 48 ff c0 41 8b 4e 08 48 39 c8 72 {loop_back}")
+        if not (data.startswith(clear, cases[0]) and
+                data.startswith(bytes.fromhex("41 83 7e 08 00 0f 84"), cases[0] + 0x10) and
+                data.startswith(fill, cases[0] + 0x1B)):
+            failures.append(f"VCN {codec} NOP fill changed")
+
+        # Flag 4 copies descriptor[4] to the stamp field in the fence packet.
+        stamp = bytes.fromhex(f"41 8b 46 08 a8 04 74 0b 41 8b 46 10 89 43 {stamp_offset:02x}")
+        fence_case = cases[fence[1] - first_id]
+        if not data.startswith(stamp, fence_case + (0x55 if decode else 0x25)):
+            failures.append(f"VCN {codec} fence stamp write at +{stamp_offset} changed")
+    return failures
+
+
+def verify_vcn_recovery(data: bytes) -> list[str]:
+    """Check VCN2 ownership and native recovery on 25G450."""
+    bounds = get_kext_symbol_bounds(data, "com.apple.kext.AMDRadeonX6000")
+    failures = []
+
+    def check(symbol, *patterns):
+        if symbol not in bounds:
+            failures.append(f"VCN recovery missing {symbol}")
+            return
+        base, size = bounds[symbol]
+        body = data[base:base + size]
+        for pattern in patterns:
+            if bytes.fromhex(pattern) not in body:
+                failures.append(f"VCN recovery {symbol} missing {pattern}")
+
+    check("__ZN30AMDRadeonX6000_AMDVCN2HWEngine18allocateHWChannelsEv",
+          "4c 89 bb c0 00 00 00", "4c 89 bb c8 00 00 00", "4c 89 bb d0 00 00 00")
+    check("__ZN27AMDRadeonX6000_AMDHWChannel4initEiP30AMDRadeonX6000_IAMDHWInterface"
+          "P27AMDRadeonX6000_IAMDHWEngineP25AMDRadeonX6000_IAMDHWRingPKc",
+          "44 89 7b 0c", "89 43 18")
+    for method in ("9stopQueue", "10startQueue"):
+        check(f"__ZN29AMDRadeonX6000_AMDVCNHWEngine{method}E21eAMDAccelVideoChannel",
+              "41 8d 46 f7 83 f8 01", "bc 02 00 00", "be 09 00 00 00", "be 0a 00 00 00")
+    # The base engine knows JPEG (12), but VCN2 init/release accept only 8-10.
+    queue = "__ZN29AMDRadeonX6000_AMDVCNHWEngine"
+    check(queue + "10startQueueE21eAMDAccelVideoChannel",
+          "41 83 fe 0c 75 5a 8b 83 c0 02 00 00", "be 0c 00 00 00 ff 90 d0 02 00 00")
+    check(queue + "9stopQueueE21eAMDAccelVideoChannel", "41 83 fe 0c 75 0f ff 8b c0 02 00 00")
+    for codec, frame, slot, target in (("Dec", "00 01", "02", "f0 fe"),
+                                       ("Enc", "80 00", "15", "3c ff")):
+        prefix = f"__ZN32AMDRadeonX6000_AMDVCN2{codec}Channel"
+        # The channel caches the TTL byte width in words at +0x14c.
+        init = ("4initEiP30AMDRadeonX6000_IAMDHWInterfaceP27AMDRadeonX6000_IAMDHWEngine"
+                "P25AMDRadeonX6000_IAMDHWRingPKc" if codec == "Dec" else "21initQueueCommandFrameEv")
+        check(prefix + init, "c1 e8 02 89 83 4c 01 00 00")
+        # Native NOP generation queries TTL at +0x90, then calls the builder
+        # at +0x98 and returns the requested count regardless of its status.
+        selector = "31 c9" if codec == "Dec" else "b9 12 00 00 00"
+        check(prefix + "12generateNOPsEjPv", f"{selector} ff 90 90 00 00 00",
+              "ff 90 98 00 00 00 89 d8")
+        check(prefix + "27commitIndirectCommandBufferEP30AMD_SUBMIT_COMMAND_BUFFER_INFO",
+              f"ba {frame} 00 00", f"b9 {slot} 00 00 00", f"4c 8d 85 {target} ff ff",
+              "41 f6 45 00 02", "41 83 7d 4c 00")
+
+    # Submit stores the hardware stamp before entering the channel. A reset
+    # copies 'sent' to both the writeback page and last-read field.
+    hw = "__ZN27AMDRadeonX6000_AMDHWChannel"
+    check(hw + "19submitCommandBufferEP30AMD_SUBMIT_COMMAND_BUFFER_INFO",
+          "41 8b 46 18 89 83 80 00 00 00 48 8b 03 48 89 df 4c 89 f6 ff 90 f8 02 00 00")
+    check(hw + "27getCommandLastReadTimestampEv", "8b 87 84 00 00 00")
+    check(hw + "5resetEv", "8b 8b 80 00 00 00 89 08 89 8b 84 00 00 00")
+    check("__ZN32AMDRadeonX6000_AMDVCN2DecChannel27commitIndirectCommandBufferEP30AMD_SUBMIT_COMMAND_BUFFER_INFO",
+          "49 8b be 40 01 00 00 41 8b b6 50 01 00 00 41 8b 96 38 01 00 00")
+    check("__ZN30AMDRadeonX6000_AMDVCN2HWEngine12initHardwareE21eAMDAccelVideoChannel",
+          "83 c6 f8 83 fe 02 77 27", "31 c9 41 ff 90 18 01 00 00")
+    check("__ZN30AMDRadeonX6000_AMDVCN2HWEngine15releaseHardwareE21eAMDAccelVideoChannel",
+          "83 c6 f8 83 fe 02 77 2a", "b9 01 00 00 00 41 ff 90 18 01 00 00")
+
+    bounds = get_kext_symbol_bounds(data, X5000)
+    check("__ZN25AMDRadeonX5000_AMDGFX9VMM14getVMFaultInfoE16eAMD_VM_HUB_TYPEPN23AMDRadeonX5000_AMDHWVMM13VM_FAULT_INFOE",
+          "c1 e9 14 83 e1 0f 89 4a 08", "c1 e9 12 80 e1 01 88 4a 0c", "41 c1 ee 09 41 81 e6 ff 01 00 00 44 89 72 10")
+    bounds = get_kext_symbol_bounds(data, HWLIBS)
+    failures.extend(verify_vcn_commands(data, bounds))
+    # verify_vcn_code checks the layout and entry bytes at exact offsets.
+    # Keep the native success and error paths and the reset sequence covered here.
+    check("_queue_decode_2_0_init_ring", "b8 03 00 00 00 0f 45 c1")
+    check("_queue_decode_2_0_hw_init_ring", "41 89 5e 50", "bb 03 00 00 00 89 d8")
+    check("_queue_decode_2_0_hw_reset_ring",
+          "0d 00 00 01 00",
+          "ba 04 00 00 00",
+          "ba 64 02 00 00",
+          "ba 16 00 00 00",
+          "ba 65 02 00 00",
+          "25 ff ff ff 7f",
+          "31 c0 5b 41 5e 5d c3")
+    return failures
+
+
+def verify_routes(data: bytes, routes: list[tuple[str, str, str, bool]], os_name: str) -> tuple[list[str], int]:
     """Verifies that routed symbols fit their trampoline jump and do not relocate RIP-relative ops."""
-    bounds: dict[str, tuple[int, int]] = {}
-    for bundle_id in _ROUTE_KEXTS:
-        bounds.update(get_kext_symbol_bounds(data, bundle_id))
+    by_bundle = {bundle: get_kext_symbol_bounds(data, bundle) for bundle in _ROUTE_KEXTS}
+    bounds = {symbol: span for symbols in by_bundle.values() for symbol, span in symbols.items()}
+    hwlibs = by_bundle[HWLIBS]
 
     failures: list[str] = []
     # X5000Memory installs this route directly through Image::install.
     end_dma = "__ZN29AMDRadeonX5000_AMDHWVMContext13endDMAUpdatesEb"
     if end_dma in bounds:
         routes = routes + [("X5000Memory.cpp", end_dma, "originalEndDMAUpdate", True)]
+
+    # The ring hooks are Tahoe-only and must resolve in X5000HWLibs.
+    tahoe = parse_version(os_name)[0] == 26
+    if tahoe:
+        for symbol in _RING_SYMBOLS:
+            if not any(sym == symbol for _, sym, _, _ in routes):
+                failures.append(f"missing decoder ring route declaration: {symbol}")
+            if symbol not in hwlibs:
+                failures.append(f"missing decoder ring symbol in {HWLIBS}: {symbol}")
     checked = 0
     rip_candidates: list[tuple[str, str, str, int, int]] = []
     for source_file, sym, org_var, long_route in routes:
-        if sym not in bounds:
+        if sym in _RING_SYMBOLS and not tahoe:
+            continue
+        symbols = hwlibs if sym in _RING_SYMBOLS else bounds
+        if sym not in symbols:
             continue
         checked += 1
-        addr, body_size = bounds[sym]
+        addr, body_size = symbols[sym]
         req = 14 if long_route else 5
         if body_size < req:
             failures.append(
@@ -859,11 +1061,14 @@ def main() -> int:
         x5_defined = get_defined_kext_symbols(blob, "com.apple.kext.AMDRadeonX5000")
         missing_x5_nsect = [s for s in X5000_DEFINED_SYMBOLS if s not in x5_defined]
         pattern_failures, pattern_checks, pattern_skipped = verify_patterns(blob, patterns, os_name)
-        route_failures, route_checks = verify_routes(blob, routes)
+        route_failures, route_checks = verify_routes(blob, routes, os_name)
         pattern_failures = list(pattern_failures) + route_failures
         if os_name == "macOS 26.7.5":
             pattern_failures.extend(verify_unmap_submission(blob, get_kext_symbol_bounds(blob, X5000)))
             pattern_failures.extend(verify_clock_bridge(blob, routes))
+            pattern_failures.extend(verify_vcn_recovery(blob))
+            source = project_root / "TurboAPU/Subsystems/Media/VcnMediaController.cpp"
+            pattern_failures.extend(verify_vcn_code(blob, source.read_text()))
         gfxoff_offset = read_gfxoff_offset(blob, "com.apple.kext.AMDRadeonX5000")
         expected_gfxoff = GFXOFF_OFFSET_BY_OS.get(os_name)
         gfxoff_ok = gfxoff_offset is not None and gfxoff_offset == expected_gfxoff
@@ -885,6 +1090,7 @@ def main() -> int:
             skipped_note = f" ({pattern_skipped} version-gated skipped)" if pattern_skipped else ""
             if os_name == "macOS 26.7.5":
                 skipped_note += " + VCN stable clock ABI (3 queries, 2 requests)"
+                skipped_note += " + VCN recovery ABI, fence commands and runtime guards"
             print(
                 f"[PASS] {os_name}: {len(TARGET_BUNDLES)} bundles + {len(expected_syms)} symbols + "
                 f"{len(X6000FB_DEFINED_SYMBOLS)} X6000FB + {len(X5000_DEFINED_SYMBOLS)} X5000 N_SECT + "

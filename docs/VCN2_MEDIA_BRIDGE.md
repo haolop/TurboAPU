@@ -13,8 +13,10 @@ Apple's `AMDRadeonX5000` (GFX9) lacks native VCN2 support, whereas `AMDRadeonX60
    - `patchMmhubMmioBarrier` enables MMIO REQ readback in `AMDGFX9VMM::programAndInvalidateVM` for `hubType != 0` (MMHUB).
    - `wrapInitializeVMInvalidateFrame` copies the GFXHUB `POLL_REG_MEM` REQ barrier template into the MMHUB slot in `AMDGFX9SDMAChannel::initializeVMInvalidateFrame`.
 4. **Reset, Fence-Only Replay & Command Guard**:
-   - `wrapEngineReset` and `wrapResetHardwareAndReplay` stop/restart companion VCN2 queues (`8`, `9`, `10`, `12`) so `HWLibs` `active_queue_count` drops to 0 and performs a full reset, clearing any matching MMHUB VM fault.
-   - `wrapCommitVcn2Dec` / `wrapCommitVcn2Enc` replay fence-only / zero-IB submissions as NOP + fence packets.
+   - `wrapResetHardwareAndReplay` checks the APU hardware, engine and channel table. The channel's ring index selects decode, encode or low-latency encode (LLQ). Scheduler IDs and queue selectors have different meanings. JPEG and foreign channels keep the native path.
+   - `wrapEngineReset` restores queues and timestamp interrupts while the scheduler is paused. Starting a queue after replay can erase newly submitted descriptors. With one user, the driver stops and starts the encoder once for both encode rings. With multiple users, it releases and initializes each active hardware ring directly to preserve reference counts.
+   - Even on partial failure the driver attempts to restore every queue it stopped. It clears the MMHUB fault only after successful restoration and a second matching read of address, status, VMID, client and access. If either hardware helper is unavailable, the original reset handles the requested ring.
+   - `wrapCommitVcn2Dec` and `wrapCommitVcn2Enc` use the TTL command builders for skipped (`flags & 2`) or empty indirect buffers. They verify command IDs and sizes, the generated NOPs, the fence stamp and all remaining template bytes before submission. The callback returns the requested timestamp even on failure. Only successful submissions increment `fence_replays`. Completion requires independent evidence.
    - `installVideoCommandGuard` redirects failed `fetchResource` branches in `AMDAccelVideoContext::processCommand` to the error completion path.
 
 ### Shared-client stable clocks
@@ -38,6 +40,42 @@ The table above is used only in offline tests. The running driver resolves both 
 If provider identity is missing or ambiguous, the X5000 target is unavailable, or the client
 sizes disagree, the mixed request returns `kIOReturnUnsupported`. If the X6000 entry cannot
 be guarded, the bridge remains disabled. See [diagnostics](TESTING_AND_DEBUGGING.md#stable-clock-routing).
+
+### Decode ring reuse on Tahoe
+
+On a Ryzen 7 PRO 4750U with macOS 26.7.5 (25G450), repeated short hardware
+decode sessions alongside H.264 encoding could stall VCN0Dec within seconds.
+The X5000HWLibs ring on this system has 256 slots of 256 bytes. Each slot
+holds a frame descriptor with a GPU address.
+
+Two observations explain why both clears are needed.
+
+- A session that submitted two frames left the previous session's third
+  descriptor intact. The MMHUB client 29 read fault matched the old indirect
+  buffer address in that slot. Clear the ring after successful initialization.
+- With only the initialization clear, a reset could still replay the current
+  session's first descriptor. The hardware writeback stamp moved backwards
+  and the fault matched a support buffer released at teardown. Clear before
+  the native reset when the submitted and completed stamps match. Skip this
+  clear during engine or group recovery.
+
+Both clears require Tahoe, VCN 2.2, enabled hardware video and matching
+HWLibs and X6000 layouts. The APU engine and first decode channel must share
+the TTL service and instance zero. Its VCN decode handle must point to the
+callback queue. Only matching submitted and completed stamps permit a clear,
+including across 32-bit wraparound. The driver also checks the kernel pointer,
+alignment, slot count, stride and allocation length before writing.
+
+Clearing and recovery use the same nonblocking reservation. The clear holds
+it through the last write. Init also requires a zero write index and skips a
+clear if recovery was active on entry or started during the native call.
+These checks protect replayed descriptors even when the native init returns
+success. The test unit reports PCI `0x1636` revision `0xD1`, classified as
+Lucienne by TurboAPU.
+
+The [isolated test procedure](TESTING_AND_DEBUGGING.md#vcn2-decode-ring-regression)
+checks both live clear counters. These checks cover the two observed read
+faults. Other fault types and recovery after a fault need separate validation.
 
 ## 2. User-Space `AMDRadeonVADriver2` & `AppleGVA` Patches (`DisplayPatches`)
 - `AppleGVA` accelerator check (`VT_slotted` / `AppleGVA_accelerators`) and `AMDRadeonVADriver`/`VADriver2` family checks (`0x8D` -> `0x8E`, `Addr::Lib::Create` non-destructive `cmp reg, reg`).

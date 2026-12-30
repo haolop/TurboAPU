@@ -35,6 +35,10 @@ test: gen-patches
 	./build/Tests/test_memory_policy
 	clang++ -std=c++17 -Wall -Wextra -Werror -ITurboAPU Tests/test_rdna2_core.cpp TurboAPU/Core/HardwareProfile.cpp TurboAPU/Firmware/FirmwareStore.cpp TurboAPU/Backends/Rdna2Gfx103/Rdna2Firmware.cpp TurboAPU/Backends/Rdna2Gfx103/Rdna2Vbios.cpp -o build/Tests/test_rdna2_core
 	./build/Tests/test_rdna2_core
+	python3 -B Tests/uma_dma/replay.py
+	python3 -B Tests/vcn_repro/ring.py
+	python3 -B Tests/vcn_repro/fence.py
+	python3 -B Tests/vcn_repro/replay.py
 	python3 -B Tests/test_uma_bench.py
 	python3 -B Tests/test_uma_experience.py
 	python3 -B Tests/test_uma_daily.py

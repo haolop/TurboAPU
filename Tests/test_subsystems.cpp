@@ -218,6 +218,76 @@ int main() {
         static_assert(!selectStableClockHandler(true, false, true, 400, 400, gfx9, nullptr));
     }
 
+    // Renoir reports scheduler channel 12 for decode, but the engine's
+    // channel table is indexed by ring. Reject a foreign engine's channel.
+    {
+        int dec = 12, enc = 13, llq = 14, foreign = 12;
+        const void* rings[] = {&dec, &enc, &llq};
+        assert(ownsVcnRing(&dec, rings, 0));
+        assert(ownsVcnRing(&enc, rings, 1));
+        assert(ownsVcnRing(&llq, rings, 2));
+        assert(!ownsVcnRing(&dec, rings, 12));
+        assert(!ownsVcnRing(&foreign, rings, 0));
+        assert(!ownsVcnRing(&llq, rings, 1));
+        assert(!ownsVcnRing(nullptr, rings, 0));
+        constexpr VcnQueues decoder {1, 0}, encoder {0, 1}, shared {2, 1}, mixed {1, 3};
+        static_assert(decoder.activeRings() == 1 && decoder.sharedRings() == 0);
+        static_assert(encoder.activeRings() == 6 && encoder.sharedRings() == 0);
+        static_assert(shared.activeRings() == 7 && shared.sharedRings() == 1);
+        static_assert(mixed.activeRings() == 7 && mixed.sharedRings() == 6);
+        static_assert(vcnDecodeFence.ibWords() == 14 && vcnDecodeFence.fenceSlot == 2);
+        static_assert(vcnEncodeFence.ibWords() == 5 && vcnEncodeFence.fenceSlot == 0x15);
+    }
+
+    // VCN 2.2 decode ring eligibility and queue bounds.
+    {
+        // Decode ring clearing checks the queue's kernel pointer and geometry
+        // before handing it to memset.
+        assert(canClearVcnRing(0xffffffee3a3c0000ULL, 0x100U, 0x100U, 0x10000U));
+        assert(!canClearVcnRing(0xffffffee3a3c0000ULL, 0x100U, 0x100U, 0x8000U));
+        assert(canClearVcnRing(0xffffff8000000000ULL, 1U, 0x20U, 0x20U));
+        assert(!canClearVcnRing(UINT64_MAX - 7U, 0x100U, 0x100U, 0x10000U));
+        assert(!canClearVcnRing(0ULL, 0x100U, 0x100U, 0x10000U));
+        assert(!canClearVcnRing(0xffffff7f80000000ULL, 0x100U, 0x100U, 0x10000U));
+        assert(!canClearVcnRing(0xffffffee3a3c0001ULL, 0x100U, 0x100U, 0x10000U));
+        assert(!canClearVcnRing(0xffffffee3a3c0000ULL, 0U, 0x100U, 0U));
+        assert(!canClearVcnRing(0xffffffee3a3c0000ULL, 0x1001U, 0x20U, 0x20020U));
+        assert(!canClearVcnRing(0xffffffee3a3c0000ULL, 0x100U, 0x1fU, 0x1f00U));
+        assert(!canClearVcnRing(0xffffffee3a3c0000ULL, 0x100U, 0x1001U, 0x100100U));
+        assert(!canClearVcnRing(0xffffffee3a3c0000ULL, 0x1000U, 0x1000U, 0x1000000U));
+        // The 25G450 unit reports 0x1636/0xD1, which the profile classifies as
+        // Lucienne. The ring clear must cover all VCN 2.2 Renoir-family APUs,
+        // not only the Renoir enum, and stay gated to supported kernels (Sequoia/Tahoe) with codecs on.
+        const auto renoir = lookupApuProfile(0x1636, 0x00);
+        const auto lucienne = lookupApuProfile(0x1636, 0xD1);
+        const auto cezanne = lookupApuProfile(0x1638, 0x00);
+        const auto barcelo = lookupApuProfile(0x1638, 0xD0);
+        const auto raven = lookupApuProfile(0x15DD, 0x01);
+        const auto picasso = lookupApuProfile(0x15DD, 0xC0);
+        assert(renoir.family == ApuFamily::Renoir && lucienne.family == ApuFamily::Lucienne);
+        assert(cezanne.family == ApuFamily::Cezanne && barcelo.family == ApuFamily::Barcelo);
+        assert(shouldClearDecodeRingOnInit(renoir, Config {}, false, true));
+        assert(shouldClearDecodeRingOnInit(lucienne, Config {}, false, true));
+        assert(shouldClearDecodeRingOnInit(cezanne, Config {}, false, true));
+        assert(shouldClearDecodeRingOnInit(barcelo, Config {}, false, true));
+        assert(!shouldClearDecodeRingOnInit(renoir, Config {}, false, false));
+        assert(!shouldClearDecodeRingOnInit(raven, Config {}, false, true));
+        assert(!shouldClearDecodeRingOnInit(picasso, Config {}, false, true));
+        Config noVda {};
+        noVda.disableVda = true;
+        assert(!shouldClearDecodeRingOnInit(lucienne, noVda, false, true));
+        assert(!shouldClearDecodeRingOnInit(lucienne, Config {}, true, true));
+        // Both clears run only on a drained decode channel and never
+        // while engine or group recovery owns the queue.
+        assert(shouldClearDecodeRing(true, false, 0U, 0U));
+        assert(!shouldClearDecodeRing(true, false, 0U, UINT32_MAX));
+        assert(shouldClearDecodeRing(true, false, UINT32_MAX, UINT32_MAX));
+        assert(shouldClearDecodeRing(true, false, 5U, 5U));
+        assert(!shouldClearDecodeRing(true, false, 5U, 4U));
+        assert(!shouldClearDecodeRing(false, false, 5U, 5U));
+        assert(!shouldClearDecodeRing(true, true, 5U, 5U));
+    }
+
     // 3. AudioDcn (DCN 1.0 & DCN 2.1)
     {
         assert(getDcnAudioConfig(DcnVersion::Dcn10).supported);

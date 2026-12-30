@@ -95,6 +95,7 @@ void VegaGfx9Backend::processKext(KernelPatcher& patcher, size_t id, mach_vm_add
     } else if (id == Controller::kextLoadIndex(KextSlot::X5000HWLibs)) {
         DBGLOG("TurboAPU", "VegaGfx9: kext X5000HWLibs");
         AccelX5000::processHWLibs(patcher, id, slide, size, hwProfile);
+        Subsystems::Media::VcnMediaController::processHWLibs(patcher, id, slide, size, hwProfile, hasExtAmd);
         if (pciDev != nullptr) {
             AccelX5000::publishHwLibsDiagnostics(pciDev->igpu());
         }

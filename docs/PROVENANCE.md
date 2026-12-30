@@ -59,6 +59,67 @@ targets with two slots. The tests model the measured padded sizes.
 The optional CPU benchmark extracts both implementations from this repository
 and compares them with mock objects and an uncontended lock.
 
+### VCN2 decode ring layout on macOS 26.7.5 (25G450)
+
+The local X5000HWLibs `_queue_decode_2_0_init_ring` stores the product of
+the slot count and stride (`+0x54` and `+0x58`) at `+0x18` and the CPU
+mapping at `+0x38`. The hardware initialization routine tests this pointer,
+uses the same geometry and returns zero on success. The reset routine
+programs the decode ring registers. The X6000 engine's
+`allocateHWChannels` stores its first channel at `+0xC0`.
+`AMDHWChannel::submitCommandBuffer` writes the submitted stamp at `+0x80`,
+and `getCommandLastReadTimestamp` reads the completed stamp at `+0x84`.
+
+In the same sample, the normal hardware init zeroes the write index
+at `+0x50`. The native routine can also return success without changing
+the index. X6000's `AMDVCN2HWEngine::initHardware` and `releaseHardware`
+read the TTL service at `+0x250` and instance at `+0x25c`. The decode
+channel's `init` and `commitIndirectCommandBuffer` use instance `+0x138`,
+TTL `+0x140` and queue type `+0x150`. For type and instance zero,
+`AmdTtlServices::notifyEngine` and `submitFrame` read the handle at
+`TTL+0x978`. HWLibs' `_ipi_vcn_create_queue` assigns client 9. The start,
+stop and submit paths pass the pointer at `handle+8` to the native queue.
+
+The bridge checks the corresponding instruction sequences in the loaded
+images. `Tests/verify_kc_symbols.py` compares those checks with the local
+kernel collection, including the entry bytes for both replacement routes.
+The [decode ring investigation](VCN2_MEDIA_BRIDGE.md#decode-ring-reuse-on-tahoe)
+describes the matching MMHUB read faults and the synthetic VideoToolbox workload.
+
+Cross-version stripped fallback (macOS 13–14): `X5000HWLibs` strips `_queue_decode_2_0_*`,
+`AmdTtlServices`, and `_ipi_vcn_*` symbols on `13.6.7`, `14.3`, and `14.8.9`. All four
+samples (`13.6.7`, `14.3`, `14.8.9`, `15.8.1`) contain a unique paired
+`(hw_init_ring, hw_reset_ring)` separated by `+0x196` (`0x8418a/0x84320` on `13.6.7`/`14.3`,
+`0x91427/0x915bd` on `14.8.9`, `0x904cb/0x90661` on `15.8.1`, while VCN 3.0 has no paired
+reset routine within `+0x200`). `findStrippedVcn2RingPair()` requires uniqueness plus the
+6 TTL/IPI indirection signatures (all 6 match uniquely on `14.8.9`; `13.6.7`/`14.3` skip
+gracefully until their remaining two indirection encodings are added). `allocateHWChannels`
+stores the first channel at `+0xC0` and ring table at `+0x130` across all versions using
+REX-encoded `mov` (`r15/r14` on `13.6.7`, `rbx/r14` on `14.x`, `rbx/r15` on `15+/26+`).
+
+### VCN2 recovery and fence replay on 25G450
+
+In X6000, `AMDVCN2HWEngine::allocateHWChannels` and `AMDHWChannel::init`
+associate the channel table at engine `+0xC0` with a ring index at channel
+`+0x18`. `AMDVCNHWEngine::startQueue` and `stopQueue` use separate decoder
+and encoder reference counts at `+0x2B8` and `+0x2BC`. The encoder owns two
+rings. `AMDVCN2HWEngine::initHardware` and `releaseHardware` accept queue
+selectors 8, 9 and 10. X5000's `AMDGFX9VMM::getVMFaultInfo` supplies the
+MMHUB snapshot used before and after reset.
+
+X6000's `AMDVCN2DecChannel` and `AMDVCN2EncChannel` cache the NOP width in
+words at `+0x14C`. Their `generateNOPs` can return the requested word count
+after a TTL failure. Replay checks the status of the TTL query, build and
+submit calls directly (virtual offsets `0x90`, `0x98` and `0xA0`).
+In X5000HWLibs, `AmdTtlServices::queryCommandInfo` and the decode and
+encode 2.0 `get_command_size` and `build_command` tables give these layouts.
+Offsets are in bytes from the start of the frame.
+
+| Frame | NOP slot and fill | Fence slot | Fence offset | Stamp offset |
+| --- | --- | --- | --- | --- |
+| Decode | 0, seven register/value pairs | 2 | `0x48` | `0x4C` |
+| Encode and LLQ | `0x12`, five zero words | `0x15` | `0x14` | `0x20` |
+
 For empirical macOS 13–26 bring-up findings and ABI structure verification notes, see [INTEROP_NOTES.md](INTEROP_NOTES.md).
 
 ### SMU12 profile selection
