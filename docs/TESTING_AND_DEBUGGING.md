@@ -36,6 +36,19 @@ If `./macos-samples/` is not populated, `verify-kc` and `verify-dyld` skip missi
   - [ ] HDMI / DP audio output
   - [ ] VideoToolbox / browser hardware decode & encode, Metal / Chromium without `gpuRestart`
 
+### Hardware Verification Matrix (Multi-Generation & Multi-Topology)
+Track on-hardware regression coverage across APU generations and form factors. Record `ioreg -l -w0 | grep -E "turboapu-|IOGVACodec|TurboAPUUnifiedMemory"` and `sw_vers` when closing a cell:
+
+| Configuration | Key Checks | Status |
+| :--- | :--- | :--- |
+| Raven / Picasso (`DCN 1.0` / `VCN 1.0`, e.g. `0x15DD` / `0x15D8`) | DCN 1.0 PWM backlight, deferred RLC golden-settings wake, VCN 1.0 | Pending full matrix |
+| Raven2 (`0x15D8` / Athlon Silver 3050U) | Recomputed RLC v2.1 slices (`parseRlcV21Slices`), no PSP `0xffff300f` panic | Fix added in `0.7.6`; live retest pending |
+| Renoir / Lucienne (`0x1636` / `0x164C`) | VCN2 decode/encode, decode ring reuse (`15.8.x` / `26.7.5`), `-tauma` | Partial (4750U verified on `26.7.5`) |
+| Cezanne / Barcelo-R (`0x1638` / `0x15E7`) | Full macOS 13–26 bring-up, VCN2 encode (`13`/`14` open), `-tauma` | Partial (`15.x`/`26.x` primary dev unit) |
+| Desktop / Mini-PC (no internal eDP, output on `FB0`/`FB1`/`FB2`) | Headless `FB0`, external DP/HDMI primary display, no eDP delay bleed | Pending live capture |
+| Laptop Clamshell Mode | Lid-close external handoff, lid-open eDP backlight restore, no false `notify(7)` | Fix added in `0.7.4`–`0.7.6`; multi-model retest pending |
+| Hybrid Dual-GPU (APU + AMD/NVIDIA dGPU) | Non-APU controller isolation, `notify(7)` scope, `vcnEngine` ownership guard | Pending live capture |
+
 ### BAR5 mapping at startup
 
 Vega GFX9 uses BAR5 to read the framebuffer offset before enabling acceleration.

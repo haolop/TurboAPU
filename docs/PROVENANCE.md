@@ -12,10 +12,14 @@ This document records the technical sources used to implement each module in `Tu
 The [VCN2 stable-clock route](VCN2_MEDIA_BRIDGE.md#shared-client-stable-clocks) is derived from
 the 2026-12-27 local panic report, the IOService parent hierarchy and the matching 25G450
 `SystemKernelExtensions.kc`. The X6000 `SetStableClockMode` return offset `+0x14a` follows a
-query that resolved to X5000 `requestStablePState` (fault at `+0xd7`). Both shared-client
-metaclasses report 400 bytes. The two client methods match after accounting for relocation
-and five hardware dispatches. `Tests/verify_kc_symbols.py` checks this evidence offline on
-26.7.5. No other build was used to establish those offsets.
+query that resolved to X5000 `requestStablePState` (fault at `+0xd7`). On macOS `14.3`, `14.8.9`,
+`15.8.1`, `15.8.5`, `26.7.1`, `26.7.4`, and `26.7.5`, both shared-client metaclasses report
+`0x190` (400) bytes, the hardware vtables place `getStableClockMode`/`requestStablePState` at
+`0x408`/`0x400` (X5000) vs. `0x400`/`0x3F8` (X6000), and the two client methods match after
+accounting for relocation and five hardware dispatches. On macOS `13.6.7`, both metaclasses
+report `0x188` (392) bytes and use the earlier `enableStablePState`/`disableStablePState`
+API at the same shifted slots (`0x408`/`0x400` vs. `0x400`/`0x3F8`). `Tests/verify_kc_symbols.py`
+checks this across all available samples.
 
 | Module | Primary Sources |
 | :--- | :--- |
@@ -48,8 +52,13 @@ In the same 25G450 X5000 kernel collection, `AMDHWVMContext::unmapVA`
 calls `unmapVMPT` at +0x60 and `endDMAUpdates(bool)` at +0xB2. The latter
 ends the native update before `unmapVA` returns. The bridge resolves the
 symbols and checks the call target at load time. The offsets describe the
-sample only. `Tests/verify_kc_symbols.py` checks call order and the route
-prologue.
+sample only. `Tests/verify_kc_symbols.py` checks the `unmapVMPT` →
+`endDMAUpdates` call order across all available samples (`13.6.7`, `14.3`,
+`14.8.9`, `15.8.1`, `26.7.1`, `26.7.4`, and `26.7.5`; also confirmed live on
+`15.8.5`). All texture-reuse symbols (`releaseFromGPUPageTable`,
+`commitIntoGPUPageTable`, `check_orphan_state`, `pruneOrphanedMappings`,
+`increment_wire_count`, `decrement_wire_count`, `release`) are present across
+those same builds.
 
 The three-slot and 48 MiB limits are project policy. Local Metal tests on
 a Renoir APU showed repeated evictions when cycling 1080p, 1440p and 1800p
