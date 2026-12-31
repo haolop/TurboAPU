@@ -653,7 +653,7 @@ def _disassemble_chunk(code: bytes, base: int) -> list[tuple[int, str]]:
 
 
 def verify_unmap_submission(data: bytes, bounds: dict[str, tuple[int, int]]) -> list[str]:
-    """Confirm that unmapVA reaches endDMAUpdates after unmapVMPT on 25G450."""
+    """Confirm that unmapVA reaches endDMAUpdates after unmapVMPT across macOS 13-26."""
     context = "__ZN29AMDRadeonX5000_AMDHWVMContext"
     unmap, size = bounds.get(context + "7unmapVAEyy", (0, 0))
     clear = bounds.get(context + "9unmapVMPTEP12AMD_VMPT_CTL15eAMD_VMPT_LEVELjyyy", (-1, 0))[0]
@@ -669,8 +669,10 @@ def verify_unmap_submission(data: bytes, bounds: dict[str, tuple[int, int]]) -> 
     return []
 
 
-def verify_clock_bridge(data: bytes, routes: list[tuple[str, str, str, bool]]) -> list[str]:
-    """Check the two real client implementations and hardware slots on the panic build (25G450)."""
+def verify_clock_bridge(data: bytes, routes: list[tuple[str, str, str, bool]], os_name: str = "") -> list[str]:
+    """Check the two real client implementations and hardware slots across macOS 13-26."""
+    ventura = os_name.startswith("macOS 13.")
+    expected_size = "0x188" if ventura else "0x190"
     bodies = []
     for family, hardware, query, request in (
         ("5000", "32AMDRadeonX5000_AMDVega10Hardware", 0x408, 0x400),
@@ -682,10 +684,16 @@ def verify_clock_bridge(data: bytes, routes: list[tuple[str, str, str, bool]]) -
         entry = client + "18SetStableClockModeEPK31AMDSetStableClockModeCtrlPacketP25AMDSetProfilingModeResult"
         ctor = client + "9MetaClassC1Ev"
         table = "__ZTV" + hardware
-        methods = {
-            query: f"__ZNK26AMDRadeonX{family}_AMDHardware18getStableClockModeEPbPj",
-            request: f"__ZN26AMDRadeonX{family}_AMDHardware19requestStablePStateEj22AMDMtlProfileClockModeRjS1_b",
-        }
+        if ventura:
+            methods = {
+                query: f"__ZN26AMDRadeonX{family}_AMDHardware18enableStablePStateEj22AMDMtlProfileClockModeRjS1_b",
+                request: f"__ZN26AMDRadeonX{family}_AMDHardware19disableStablePStateEj",
+            }
+        else:
+            methods = {
+                query: f"__ZNK26AMDRadeonX{family}_AMDHardware18getStableClockModeEPbPj",
+                request: f"__ZN26AMDRadeonX{family}_AMDHardware19requestStablePStateEj22AMDMtlProfileClockModeRjS1_b",
+            }
         for symbol in (entry, ctor, table, client + "10gMetaClassE", *methods.values()):
             if symbol not in bounds:
                 return [f"clock bridge missing definition {symbol}"]
@@ -704,8 +712,10 @@ def verify_clock_bridge(data: bytes, routes: list[tuple[str, str, str, bool]]) -
 
         start, length = bounds[ctor]
         ctor_code = _disassemble_chunk(data[start:start+length], start)
-        if not any(re.search(r"movl\s+\$0x190,\s*%ecx", op) for _, op in ctor_code):
-            return [f"clock bridge X{family} client size changed"]
+        if not any(re.search(rf"movl\s+\${expected_size},\s*%ecx", op) for _, op in ctor_code):
+            return [f"clock bridge X{family} client size changed (expected {expected_size})"]
+        if ventura:
+            continue
         start, length = bounds[entry]
         body, roles = [], []
         for _, op in _disassemble_chunk(data[start:start+length], start):
@@ -725,6 +735,8 @@ def verify_clock_bridge(data: bytes, routes: list[tuple[str, str, str, bool]]) -
         if roles != ["query", "request", "query", "request", "query"]:
             return [f"clock bridge unexpected X{family} call sequence {roles}"]
         bodies.append(body)
+    if ventura:
+        return []
     return [] if bodies[0] == bodies[1] else ["clock bridge shared-client implementation mismatch"]
 
 
@@ -1181,9 +1193,9 @@ def main() -> int:
         pattern_failures, pattern_checks, pattern_skipped = verify_patterns(blob, patterns, os_name)
         route_failures, route_checks = verify_routes(blob, routes, os_name)
         pattern_failures = list(pattern_failures) + route_failures
+        pattern_failures.extend(verify_unmap_submission(blob, get_kext_symbol_bounds(blob, X5000)))
+        pattern_failures.extend(verify_clock_bridge(blob, routes, os_name))
         if os_name == "macOS 26.7.5":
-            pattern_failures.extend(verify_unmap_submission(blob, get_kext_symbol_bounds(blob, X5000)))
-            pattern_failures.extend(verify_clock_bridge(blob, routes))
             pattern_failures.extend(verify_vcn_recovery(blob))
             source = project_root / "TurboAPU/Subsystems/Media/VcnMediaController.cpp"
             pattern_failures.extend(verify_vcn_code(blob, source.read_text()))
@@ -1208,8 +1220,8 @@ def main() -> int:
             all_ok = False
         else:
             skipped_note = f" ({pattern_skipped} version-gated skipped)" if pattern_skipped else ""
+            skipped_note += " + UMA unmap + VCN stable clock ABI"
             if os_name == "macOS 26.7.5":
-                skipped_note += " + VCN stable clock ABI (3 queries, 2 requests)"
                 skipped_note += " + VCN recovery ABI, fence commands and runtime guards"
             print(
                 f"[PASS] {os_name}: {len(TARGET_BUNDLES)} bundles + {len(expected_syms)} symbols + "
