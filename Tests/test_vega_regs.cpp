@@ -81,8 +81,24 @@ int main() {
             {
                 size_t sz = 0;
                 const uint8_t* rlc = FirmwareStore::getFirmwareForRole(prof, FirmwareRole::Rlc, sz);
+                Gfx9UcodeHeader rlcHdr {};
+                assert(parseFirmwareHeader(rlc, sz, rlcHdr));
+                const uint64_t rlcUcodeEnd =
+                    static_cast<uint64_t>(rlcHdr.ucodeArrayOffsetBytes) + rlcHdr.ucodeSizeBytes;
                 RlcV21Slices rlcSlices {};
                 assert(parseRlcV21Slices(rlc, sz, rlcSlices));
+                assert(rlcSlices.cntlSz == 0U ||
+                       (rlcSlices.cntlOff >= rlcUcodeEnd && rlcSlices.cntlOff + rlcSlices.cntlSz <= sz));
+                assert(rlcSlices.gpmSz == 0U ||
+                       (rlcSlices.gpmOff >= rlcUcodeEnd && rlcSlices.gpmOff + rlcSlices.gpmSz <= sz));
+                assert(rlcSlices.srmSz == 0U ||
+                       (rlcSlices.srmOff >= rlcUcodeEnd && rlcSlices.srmOff + rlcSlices.srmSz <= sz));
+                if (prof.family == ApuFamily::Raven2) {
+                    assert(rlcSlices.cntlOff == 26652U);
+                    assert(rlcSlices.gpmOff == 27260U);
+                    assert(rlcSlices.srmOff == 28572U);
+                    assert(rlcSlices.srmOff + rlcSlices.srmSz == sz);
+                }
 
                 const uint8_t* mec = FirmwareStore::getFirmwareForRole(prof, FirmwareRole::Mec, sz);
                 MecV1JumpTable mecJt {};
