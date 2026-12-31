@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """
-Collect read-only macOS SystemKernelExtensions.kc and dyld_shared_cache slices
-(or optional symlinks) from the running macOS host, a mounted macOS volume, or
-an existing dyld_shared_cache directory into ./macos-samples/ so developers can
-run `make verify-kc` and `make verify-dyld` locally without storing multi-GB caches.
+Collect read-only macOS SystemKernelExtensions.kc, GLDriver binaries, and
+dyld_shared_cache slices (copying KC/GL by default, with optional symlinks)
+from the running macOS host, a mounted macOS volume, or an existing
+dyld_shared_cache directory into ./macos-samples/ so developers can run
+`make verify-kc` and `make verify-dyld` locally without storing multi-GB caches.
 
 Apple system binaries are NEVER committed to the TurboAPU repository.
 """
@@ -150,11 +151,25 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Collect local macOS KC & dyld slices for TurboAPU tests")
     parser.add_argument("--root", default="/", help="macOS root path (e.g. / or /Volumes/Sonoma)")
     parser.add_argument("--out", default=None, help="Output directory (default: ./macos-samples)")
-    parser.add_argument("--copy-kc", action="store_true", help="Copy SystemKernelExtensions.kc instead of symlinking")
+    parser.add_argument(
+        "--link-kc",
+        action="store_true",
+        help="Symlink SystemKernelExtensions.kc instead of copying (default: copy)",
+    )
+    parser.add_argument(
+        "--link-gl",
+        action="store_true",
+        help="Symlink AMDRadeonX5000GLDriver / AMDRadeonX6000GLDriver instead of copying (default: copy)",
+    )
+    parser.add_argument(
+        "--copy-kc",
+        action="store_true",
+        help="Deprecated (copying KC/GL is now the default)",
+    )
     parser.add_argument(
         "--copy-gl",
         action="store_true",
-        help="Copy AMDRadeonX5000GLDriver / AMDRadeonX6000GLDriver instead of symlinking (also implied by --copy-kc)",
+        help="Deprecated (copying GL is now the default)",
     )
     parser.add_argument(
         "--skip-gl",
@@ -200,17 +215,17 @@ def main() -> int:
         kc_dst = kc_dir / "SystemKernelExtensions.kc"
         if kc_dst.exists() or kc_dst.is_symlink():
             kc_dst.unlink()
-        if args.copy_kc:
-            shutil.copy2(kc_src, kc_dst)
-            print(f"[OK] Copied KC -> {kc_dst}")
-        else:
+        if args.link_kc and not args.copy_kc:
             os.symlink(kc_src, kc_dst)
             print(f"[OK] Linked KC -> {kc_dst}")
+        else:
+            shutil.copyfile(kc_src, kc_dst)
+            print(f"[OK] Copied KC -> {kc_dst}")
     else:
         print(f"[WARN] KC not found at {kc_src}", file=sys.stderr)
 
     if not args.skip_gl:
-        copy_gl = args.copy_gl or args.copy_kc
+        link_gl = args.link_gl and not (args.copy_gl or args.copy_kc)
         for dst_name, rel_src in DEFAULT_GL_DRIVERS:
             gl_src = sys_root / rel_src
             if not gl_src.exists():
@@ -220,12 +235,12 @@ def main() -> int:
             gl_dst = kc_dir / dst_name
             if gl_dst.exists() or gl_dst.is_symlink():
                 gl_dst.unlink()
-            if copy_gl:
-                shutil.copy2(gl_src, gl_dst)
-                print(f"[OK] Copied GLDriver -> {gl_dst}")
-            else:
+            if link_gl:
                 os.symlink(gl_src, gl_dst)
                 print(f"[OK] Linked GLDriver -> {gl_dst}")
+            else:
+                shutil.copyfile(gl_src, gl_dst)
+                print(f"[OK] Copied GLDriver -> {gl_dst}")
 
     dyld_src = find_dyld_dir(sys_root)
     if dyld_src is not None:
