@@ -47,6 +47,7 @@ jobs:
           cp README.md dist/release/
           cp -R build/Release/TurboAPU.kext dist/release/
           (cd dist/release && zip -r "../../TurboAPU-${PKG_VER}-RELEASE.zip" TurboAPU.kext README.md)
+          shasum -a 256 "TurboAPU-${PKG_VER}-DEBUG.zip" "TurboAPU-${PKG_VER}-RELEASE.zip" > SHA256SUMS.txt
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
@@ -54,4 +55,5 @@ jobs:
           files: |
             TurboAPU-${{ env.PKG_VER }}-DEBUG.zip
             TurboAPU-${{ env.PKG_VER }}-RELEASE.zip
+            SHA256SUMS.txt
           generate_release_notes: true

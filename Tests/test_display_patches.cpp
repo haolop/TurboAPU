@@ -579,6 +579,63 @@ int main() {
         assert(evict0[4095] == 0x90 && evict1[0] == 0x90);
     }
 
+    // Dynamic Specs/*.json parameter injection (readiness for future arch specs)
+    {
+        static const uint8_t kSePat[] = {0xC7, 0x07, 0xA0, 0x00, 0x00, 0x00, 0xC7, 0x47, 0x78, 0x04};
+        static const uint8_t kSePch[] = {0x01};
+        static const uint8_t kCs2Pat[] = {0xB8, 0xAA, 0xBB, 0xCC, 0xDD, 0xC3};
+        static const uint8_t kCs2Pch[] = {0x03};
+        static const PatchVariantSpec kSeVars[] = {
+            {23U, 25U, kSePat, nullptr, sizeof(kSePat), 0U, 9U, kSePch, sizeof(kSePch)},
+        };
+        static const PatchVariantSpec kCs2Vars[] = {
+            {22U, 25U, kCs2Pat, nullptr, sizeof(kCs2Pat), 0U, 1U, kCs2Pch, sizeof(kCs2Pch)},
+        };
+        static const PatchRuleSpec kDynSpecs[] = {
+            {"dyn-se", PatchGroupKind::Metal, PatchTargetKind::SharedCache, PatchParamKind::ShaderEngines, 1U, 1U,
+             kSeVars, 1U},
+            {"dyn-cs2", PatchGroupKind::Metal, PatchTargetKind::SharedCache, PatchParamKind::AddrLibCs2, 1U, 1U,
+             kCs2Vars, 1U},
+        };
+
+        Config cfg {};
+        MetalTopologyParams customMetal {};
+        customMetal.shaderEngines = 2U;
+        customMetal.addrLibCs2    = 0x05U;
+
+        // macOS 13 (Darwin 22): dyn-se gated out (min 23), dyn-cs2 receives injected 0x05
+        {
+            DisplayPatches dp;
+            PagePatchCache cache;
+            cache.clear();
+            dp.resetFromSpecs(kDynSpecs, 2U, computeUserPatchFlags(cfg), 22U, customMetal);
+            uint8_t page[4096] {};
+            std::memcpy(page + 0x100, kSePat, sizeof(kSePat));
+            std::memcpy(page + 0x200, kCs2Pat, sizeof(kCs2Pat));
+            const uint64_t tag = PagePatchCache::makePageTag(0xD001, 0x1000);
+            assert(dp.scanAndPatchPage(PatchTargetKind::SharedCache, tag, page, sizeof(page), cache) == 1U);
+            assert(page[0x109] == 0x04U); // unchanged because Darwin 22 < 23
+            assert(page[0x201] == 0x05U); // injected addrLibCs2 value
+            assert(dp.allCompleted());
+        }
+
+        // macOS 15 (Darwin 24): both rules active and receive injected values
+        {
+            DisplayPatches dp;
+            PagePatchCache cache;
+            cache.clear();
+            dp.resetFromSpecs(kDynSpecs, 2U, computeUserPatchFlags(cfg), 24U, customMetal);
+            uint8_t page[4096] {};
+            std::memcpy(page + 0x100, kSePat, sizeof(kSePat));
+            std::memcpy(page + 0x200, kCs2Pat, sizeof(kCs2Pat));
+            const uint64_t tag = PagePatchCache::makePageTag(0xD002, 0x2000);
+            assert(dp.scanAndPatchPage(PatchTargetKind::SharedCache, tag, page, sizeof(page), cache) == 2U);
+            assert(page[0x109] == 0x02U); // injected shaderEngines value
+            assert(page[0x201] == 0x05U); // injected addrLibCs2 value
+            assert(dp.allCompleted());
+        }
+    }
+
     std::printf("All TurboAPU DisplayPatches (macOS 13-26 Metal & GL Dual-Source) tests passed.\n");
     return 0;
 }

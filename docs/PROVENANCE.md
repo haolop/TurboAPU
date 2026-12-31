@@ -12,10 +12,14 @@ This document records the technical sources used to implement each module in `Tu
 The [VCN2 stable-clock route](VCN2_MEDIA_BRIDGE.md#shared-client-stable-clocks) is derived from
 the 2026-12-27 local panic report, the IOService parent hierarchy and the matching 25G450
 `SystemKernelExtensions.kc`. The X6000 `SetStableClockMode` return offset `+0x14a` follows a
-query that resolved to X5000 `requestStablePState` (fault at `+0xd7`). Both shared-client
-metaclasses report 400 bytes. The two client methods match after accounting for relocation
-and five hardware dispatches. `Tests/verify_kc_symbols.py` checks this evidence offline on
-26.7.5. No other build was used to establish those offsets.
+query that resolved to X5000 `requestStablePState` (fault at `+0xd7`). On macOS `14.3`, `14.8.9`,
+`15.8.1`, `15.8.5`, `26.7.1`, `26.7.4`, and `26.7.5`, both shared-client metaclasses report
+`0x190` (400) bytes, the hardware vtables place `getStableClockMode`/`requestStablePState` at
+`0x408`/`0x400` (X5000) vs. `0x400`/`0x3F8` (X6000), and the two client methods match after
+accounting for relocation and five hardware dispatches. On macOS `13.6.7`, both metaclasses
+report `0x188` (392) bytes and use the earlier `enableStablePState`/`disableStablePState`
+API at the same shifted slots (`0x408`/`0x400` vs. `0x400`/`0x3F8`). `Tests/verify_kc_symbols.py`
+checks this across all available samples.
 
 | Module | Primary Sources |
 | :--- | :--- |
@@ -24,10 +28,10 @@ and five hardware dispatches. `Tests/verify_kc_symbols.py` checks this evidence 
 | `TurboAPU/Core/PatchUtils.*`, `PatternMatch.*` | `Lilu::KernelPatcher` symbol resolution and masked byte-pattern matching. |
 | `TurboAPU/Backends/VegaGfx9/VegaRegs.hpp`, `AtomVramPsp.*` | Public AMD GFX9 MMIO register offsets (`MM_INDEX`, `MM_DATA`, `BIF_FB_EN`, `NBIF_MMSCH`/`PSP` mailbox) and AtomBIOS ROM header / `VRAM_INFO` / `INTEGRATED_SYSTEM_INFO` structures. |
 | `TurboAPU/Backends/VegaGfx9/AccelX5000.*`, `HwLibsPatcher.*`, `X5000MemoryFallback.hpp`, `DcnSurfaceAbi.hpp` | Disassembly of `com.apple.kext.AMDRadeonX5000`, `AMDRadeonX5000HWServices`, and `AMDRadeonX5000HWLibs` across macOS `13.6.7`, `14.3`, `14.8.9`, `15.8.1`, and `26.7.1` (`SystemKernelExtensions.kc`), including GFXOFF capability offset (`0x206A0` on macOS 13, `0x206B8` on macOS 14–26), `allocateLargeBlocks` VRAM pool fallback, PSP/SMU/GC/SDMA/DMCU/TTL patching, and DCN `Addr2` surface ABI layouts. |
-| `TurboAPU/Backends/VegaGfx9/DisplayX6000.*`, `DisplayTopology.*`, `DisplayPipeVrr.*` | Disassembly of `com.apple.kext.AMDRadeonX6000Framebuffer` (`AmdRadeonControllerNavi`, `AmdRadeonFramebuffer`, `dc_link`, `dp_receiver_power_ctrl`) and `com.apple.iokit.IOAcceleratorFamily2` (`IOAccelDisplayPipe2::displayModeDidChange`). |
+| `TurboAPU/Backends/VegaGfx9/DisplayX6000.*`, `DisplayTopology.*`, `DisplayPipeVrr.*` | Disassembly of `com.apple.kext.AMDRadeonX6000Framebuffer` (`AmdRadeonControllerNavi`, `AmdRadeonController::notify`, `AmdRadeonController::isHwAttached`, `AmdRegisterAccess::validateHwState`, `AmdRadeonFramebuffer`, `dc_link`, `dp_receiver_power_ctrl`) and `com.apple.iokit.IOAcceleratorFamily2` (`IOAccelDisplayPipe2::displayModeDidChange`). Across macOS `13.6.7`, `14.3`, `14.8.9`, `15.6`, `15.8.1`, and `26.7.1`, `AmdRegisterAccess::validateHwState` is the sole caller of `notify(event=7)`, which clears `m_flags` bit `0x08` (`+0x5F18`) and invokes `DAL::surpriseRemoval()` (`+0x7938`). |
 | `TurboAPU/Backends/VegaGfx9/Backlight.*`, `BacklightPanelData.hpp` | Disassembly of `AppleBacklight.kext` (`AppleIntelPanel::setDisplay`, `Info.plist` panel `maxPwm` profiles), `AppleMCCSControl.kext`, and `AMDRadeonX6000Framebuffer.kext` (`_dc_link_set_backlight_level*`, `_link_create`), plus computed 17-point gamma PWM curves. |
 | `TurboAPU/Backends/VegaGfx9/AudioDcn.*` | Disassembly of `AppleGFXHDA.kext` (`AppleGFXHDANode::setPowerState`, probe/widget factories) and `AMDRadeonX6000Framebuffer.kext` DCN audio endpoint/codec configuration (`0x00AB..0x00AD` DCCG DTO, `0x0386` Azalia indirect index/data, `0x207C..0x20E6` AFMT, `0x212B..0x2135` DP_SEC). |
-| `TurboAPU/Backends/VegaGfx9/FirmwareStore.*`, `TurboAPU/Firmware/*` | Official `linux-firmware` (`raven_*`, `picasso_*`, `renoir_*`, `green_sardine_*`) fetched via `fetch_firmware.py`, plus a standalone RFC 1951 DEFLATE decompressor (`BitReader`, `HuffTable`, uncompressed/fixed/dynamic Huffman blocks) implemented in `FirmwareStore.cpp` to unpack embedded compressed blobs at runtime. |
+| `TurboAPU/Backends/VegaGfx9/FirmwareStore.*`, `TurboAPU/Firmware/*` | Official `linux-firmware` (`raven_*`, `picasso_*`, `raven2_*`, `renoir_*`, `green_sardine_*`) fetched via `fetch_firmware.py`, plus a standalone RFC 1951 DEFLATE decompressor (`BitReader`, `HuffTable`, uncompressed/fixed/dynamic Huffman blocks) implemented in `FirmwareStore.cpp` to unpack embedded compressed blobs at runtime. `raven2_rlc.bin` (`headerSizeBytes=104`, `size=38324`) stores save/restore offsets `13852/14460/15772` shifted `-0x3200` bytes into `[256, 17152)`; `parseRlcV21Slices()` recomputes contiguous offsets `26652/27260/28572` from `reg_list_offset_bytes` (`+0x54`, `17412`) + `reg_list_size_bytes` (`+0x50`, `9240`), matching the trailing `srm` end (`28572 + 9752 = 38324`). |
 | `TurboAPU/Subsystems/Media/VcnMediaController.*` | Disassembly of `com.apple.kext.AMDRadeonX5000` (`AMDGFX9VMM::programAndInvalidateVM`, `AMDGFX9VMM::getVMFaultInfo`, `AMDGFX9SDMAChannel::initializeVMInvalidateFrame`, `IAMDSMLInterface::createSMLInterface` `0x43de4aa` testing `0xFFF8FFFF`, `AMDGFX9GraphicsAccelerator`, `AMDGFX9Hardware::allocateAMDHWVMM` `m_pVMM` `+0x388`, `AMDHardware::resetHardware` `m_pEngines` `+0x3B8` / `VCN0` `+0x3F8`, `AMDAccelChannel::resetHardwareAndReplay` `m_pHW` `+0x5C8` / `m_pHWChannel` `+0xE8`) and `com.apple.kext.AMDRadeonX6000` (`IAMDSMLInterface::createSMLInterface` `0xbedb2ca` testing `0xFFC0FFFF`, `AMDAccelChannel::resetHardwareAndReplay` `m_pHW` `+0x5C8` / `m_pHWChannel` `+0xE8`, `AMDVCN2HWEngine`, `AMDVCN2DecChannel`, `AMDVCN2EncChannel`, `AMDHWChannel` vtable slot alignment) across macOS `13.6.7`, `14.3`, `14.8.9`, `15.6`, `15.8.1`, and `26.7.1`. The read-only VCN sysctls reference the existing driver recovery counters. No extra hook or submit-path call is needed. |
 | `TurboAPU/Subsystems/Memory/X5000Memory.*`, `X5000MemoryPolicy.hpp`, `GLResourceBudgetPatch.hpp` | Disassembly of `com.apple.iokit.IOAcceleratorFamily2`, `com.apple.kext.AMDRadeonX5000`, `AMDRadeonX5000GLDriver`, and the Metal driver in `dyld_shared_cache_x86_64h` across macOS 13–26: allocation/factory/mapping/purgeable/pool entry points, residency and page-table structures, ivar offsets, vtable slots, and Metal/OpenGL budget sites. |
 | `TurboAPU/Subsystems/UserSpace/UserPatchEngine.*`, `DisplayPatches.*`, `Specs/user_patches_gfx9.json`, `Specs/user_patches_gfx103.json` | Disassembly of `dyld_shared_cache_x86_64h` (`AMDRadeonX5000MTLDriver`, `AMDRadeonX6000MTLDriver`, `AMDMTLBronzeDriver`, `AMDRadeonVADriver`, `AMDRadeonVADriver2`, `AppleGVA`, `VideoToolbox`) and `AMDRadeonX5000GLDriver` (single-source JSON specs verified by `Tests/verify_dyld_signatures.py` and compiled via `Tests/gen_patches.py`), including GFX10.3 `Addr::V2::Gfx10Lib::HwlComputePipeBankXor` across macOS `13.6.2`–`26.7.4`, plus `apfs.kext` `_apfs_vnop_verify` and kernel `_cs_validate_page` / `_cs_validate_range`. |
@@ -50,8 +54,13 @@ In the same 25G450 X5000 kernel collection, `AMDHWVMContext::unmapVA`
 calls `unmapVMPT` at +0x60 and `endDMAUpdates(bool)` at +0xB2. The latter
 ends the native update before `unmapVA` returns. The bridge resolves the
 symbols and checks the call target at load time. The offsets describe the
-sample only. `Tests/verify_kc_symbols.py` checks call order and the route
-prologue.
+sample only. `Tests/verify_kc_symbols.py` checks the `unmapVMPT` →
+`endDMAUpdates` call order across all available samples (`13.6.7`, `14.3`,
+`14.8.9`, `15.8.1`, `26.7.1`, `26.7.4`, and `26.7.5`; also confirmed live on
+`15.8.5`). All texture-reuse symbols (`releaseFromGPUPageTable`,
+`commitIntoGPUPageTable`, `check_orphan_state`, `pruneOrphanedMappings`,
+`increment_wire_count`, `decrement_wire_count`, `release`) are present across
+those same builds.
 
 The three-slot and 48 MiB limits are project policy. Local Metal tests on
 a Renoir APU showed repeated evictions when cycling 1080p, 1440p and 1800p

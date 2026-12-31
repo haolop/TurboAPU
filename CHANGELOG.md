@@ -9,7 +9,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 ### Added
 - Initial Rembrandt (`1002:1681`, `1002:164d` — Radeon 660M / 680M) RDNA 2 / GFX10.3 backend (`Rdna2Gfx103Backend`, `Rdna2Firmware`, `Rdna2Vbios`, `Rdna2Smu`, `Rdna2Gfx`, `Rdna2Accel`) with `yellow_carp` firmware slicing, VFCT/`$PSP`/`vram_info` v2.6 synthesis, SMU 13.0.1 mailbox `DisallowGfxOff`, GC 10.3.3 golden registers, `AMDRadeonX6000` / `AMDRadeonX6000Framebuffer` / `AMDRadeonX6000HWLibs` hooks, `alloclow` UMA fallback, and `-tanordna2` / `-tahybrid` boot arguments. HWLibs symbols degrade gracefully on macOS 13–14 where they are stripped.
 
-## [0.7.5] - Unreleased
+## [0.7.6] - Unreleased
+### Fixed
+- Recomputed RLC v2.1 save/restore slice offsets (`cntl` / `gpm` / `srm`) in `parseRlcV21Slices()` when a firmware header's offsets overlap the primary RLC ucode payload, fixing `raven2_rlc.bin` (`13852/14460/15772` shifted `-0x3200` bytes into the ucode region → `26652/27260/28572` following `reg_list`), which caused PSP `0xffff300f` (`TEE_ERROR_SIGNATURE_INVALID`) boot panics on Raven2 (e.g. Athlon Silver 3050U) APUs.
+- Suppressed false-positive `AmdRadeonController::notify(7)` (`DAL::surpriseRemoval()`) on the matched integrated APU so transient pre-`TTL::powerUp()` `0xFFFFFFFF` MMIO reads after an intermediate `DarkWake` no longer latch `isHwAttached` (`0x5F18` bit `0x08`) offline (`DisplayX6000`). Other events (`doWake`, `doSleep`, `setDisplayMode`) and non-APU controllers (eGPUs / AMD dGPUs) remain unaffected.
+
+## [0.7.5] - 2026-12-31
 ### Added
 - Exposed live VCN2 engine and group resets, fence replays and cleared faults through read-only `debug.turboapu_vcn` counters.
 
