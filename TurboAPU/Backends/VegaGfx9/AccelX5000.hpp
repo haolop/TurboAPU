@@ -170,8 +170,32 @@ inline bool parseRlcV21Slices(const uint8_t* data, size_t size, RlcV21Slices& ou
     out.srmSz   = readLe32(data + 148U);
     out.srmOff  = readLe32(data + 152U);
 
-    auto fits = [size](uint32_t off, uint32_t sz) -> bool {
-        return sz == 0U || (static_cast<uint64_t>(off) + static_cast<uint64_t>(sz) <= static_cast<uint64_t>(size));
+    const uint64_t ucodeEnd =
+        static_cast<uint64_t>(hdr.ucodeArrayOffsetBytes) + static_cast<uint64_t>(hdr.ucodeSizeBytes);
+    auto overlapsUcode = [ucodeEnd](uint32_t off, uint32_t sz) -> bool {
+        return sz > 0U && static_cast<uint64_t>(off) < ucodeEnd;
+    };
+    if (overlapsUcode(out.cntlOff, out.cntlSz) || overlapsUcode(out.gpmOff, out.gpmSz) ||
+        overlapsUcode(out.srmOff, out.srmSz)) {
+        // Some linux-firmware v2.1 blobs (e.g. raven2_rlc.bin) store save/restore offsets
+        // shifted earlier into the primary ucode payload. Recompute them from the contiguous
+        // layout immediately following reg_list (offset @0x54, size @0x50).
+        const uint64_t rlSz     = readLe32(data + 0x50U);
+        const uint64_t rlOff    = readLe32(data + 0x54U);
+        const uint64_t calcCntl = rlOff + rlSz;
+        const uint64_t calcGpm  = calcCntl + out.cntlSz;
+        const uint64_t calcSrm  = calcGpm + out.gpmSz;
+        const uint64_t calcEnd  = calcSrm + out.srmSz;
+        if (calcCntl >= ucodeEnd && calcEnd <= static_cast<uint64_t>(size)) {
+            out.cntlOff = static_cast<uint32_t>(calcCntl);
+            out.gpmOff  = static_cast<uint32_t>(calcGpm);
+            out.srmOff  = static_cast<uint32_t>(calcSrm);
+        }
+    }
+
+    auto fits = [size, ucodeEnd](uint32_t off, uint32_t sz) -> bool {
+        return sz == 0U || (static_cast<uint64_t>(off) >= ucodeEnd &&
+                            static_cast<uint64_t>(off) + static_cast<uint64_t>(sz) <= static_cast<uint64_t>(size));
     };
     return fits(out.cntlOff, out.cntlSz) && fits(out.gpmOff, out.gpmSz) && fits(out.srmOff, out.srmSz);
 }
