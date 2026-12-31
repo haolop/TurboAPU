@@ -44,7 +44,10 @@ struct IORegistryEntry {
             waitMs = value;
         }
     }
+    struct OSBool {};
+    void setProperty(std::string_view, OSBool) {}
 };
+constexpr IORegistryEntry::OSBool kOSBooleanTrue {};
 struct IOPCIDevice : IORegistryEntry {
     IOMemoryMap map;
     unsigned failures = 0, attempts = 0, memory = 0, master = 0;
@@ -70,6 +73,7 @@ struct KernelPatcher {};
 struct Config {
     bool forceIgpu = false;
     bool disableRdna2 = false;
+    bool hybridGpu = false;
     static Config current() { return {}; }
 };
 struct Backend {
@@ -79,6 +83,19 @@ struct Backend {
 namespace Rdna2Gfx103 {
 constexpr uint32_t kGcBase0 = 0x2000U;
 constexpr uint32_t kGcmcVmFbLocationOffset = 0x096BU;
+enum class HybridPolicy : uint8_t { SingleIgpu = 0, YieldToDgpu, HybridActive, ConflictNavi23Refused };
+constexpr HybridPolicy evaluateRdna2HybridPolicy(ExternalDgpuKind dgpuKind, uint16_t extAmdDeviceId, bool forceIgpu,
+                                                 bool hybridGpu) {
+    if (dgpuKind == ExternalDgpuKind::None || dgpuKind == ExternalDgpuKind::NvidiaInactive) {
+        return HybridPolicy::SingleIgpu;
+    }
+    if (hybridGpu) {
+        return (dgpuKind == ExternalDgpuKind::AmdX6000 && extAmdDeviceId == 0x73FFU)
+                   ? HybridPolicy::ConflictNavi23Refused
+                   : HybridPolicy::HybridActive;
+    }
+    return forceIgpu ? HybridPolicy::SingleIgpu : HybridPolicy::YieldToDgpu;
+}
 struct Rdna2Gfx103Backend : Backend {
     static Rdna2Gfx103Backend& singleton() { static Rdna2Gfx103Backend backend; return backend; }
     void configure(const PciDevice&) {}

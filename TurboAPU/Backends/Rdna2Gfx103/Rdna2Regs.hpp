@@ -32,6 +32,14 @@ inline constexpr uint32_t kGcmcVmFbLocationTop    = 0x16FDU;
 inline constexpr uint32_t kRccConfigMemsize = 0x0DE3U;
 inline constexpr uint32_t kThmTconCurTmp    = 0x16600U;
 
+// DCN 3.1.2 / DAL / DMUB dword MMIO indices (Rembrandt / Yellow Carp)
+inline constexpr uint32_t kCcDcPipeDisReg    = kGcBase0 + 0x1700U; // DCN pipe disable mask (5->4 pipe cap)
+inline constexpr uint32_t kDmcuBCntl         = 0x30C0U;
+inline constexpr uint32_t kDmcuBCntl2        = 0x30C1U;
+inline constexpr uint32_t kDmcuBScratch14    = 0x30CEU;
+inline constexpr uint32_t kMmhubbubSoftReset = 0x30F0U;
+inline constexpr uint32_t kDalSmuMailboxReg  = 0x16274U; // Fast-fail to 0xFF for DAL SMU queries
+
 // SMU 13.0.1 MP1 direct MMIO mailbox (C2PMSG_66 / 82 / 90)
 inline constexpr uint32_t kSmuMsgReg  = kMp1Base + 0x282U;
 inline constexpr uint32_t kSmuArgReg  = kMp1Base + 0x292U;

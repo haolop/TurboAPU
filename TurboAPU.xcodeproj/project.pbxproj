@@ -36,6 +36,7 @@
 		A10000010000000000000053 /* Rdna2Gfx.cpp in Sources */ = {isa = PBXBuildFile; fileRef = A10000020000000000000057 /* Rdna2Gfx.cpp */; };
 		A10000010000000000000054 /* Rdna2Gfx103Backend.cpp in Sources */ = {isa = PBXBuildFile; fileRef = A10000020000000000000059 /* Rdna2Gfx103Backend.cpp */; };
 		A10000010000000000000055 /* Rdna2Accel.cpp in Sources */ = {isa = PBXBuildFile; fileRef = A1000002000000000000005B /* Rdna2Accel.cpp */; };
+		A10000010000000000000056 /* Rdna2Display.cpp in Sources */ = {isa = PBXBuildFile; fileRef = A1000002000000000000005D /* Rdna2Display.cpp */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -104,6 +105,8 @@
 		A1000002000000000000005A /* Rdna2Gfx103Backend.hpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.h; path = Rdna2Gfx103Backend.hpp; sourceTree = "<group>"; };
 		A1000002000000000000005B /* Rdna2Accel.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = Rdna2Accel.cpp; sourceTree = "<group>"; };
 		A1000002000000000000005C /* Rdna2Accel.hpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.h; path = Rdna2Accel.hpp; sourceTree = "<group>"; };
+		A1000002000000000000005D /* Rdna2Display.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = Rdna2Display.cpp; sourceTree = "<group>"; };
+		A1000002000000000000005E /* Rdna2Display.hpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.h; path = Rdna2Display.hpp; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -180,6 +183,8 @@
 				A10000020000000000000057 /* Rdna2Gfx.cpp */,
 				A1000002000000000000005C /* Rdna2Accel.hpp */,
 				A1000002000000000000005B /* Rdna2Accel.cpp */,
+				A1000002000000000000005E /* Rdna2Display.hpp */,
+				A1000002000000000000005D /* Rdna2Display.cpp */,
 				A1000002000000000000005A /* Rdna2Gfx103Backend.hpp */,
 				A10000020000000000000059 /* Rdna2Gfx103Backend.cpp */,
 			);
@@ -330,6 +335,7 @@
 				A10000010000000000000053 /* Rdna2Gfx.cpp in Sources */,
 				A10000010000000000000054 /* Rdna2Gfx103Backend.cpp in Sources */,
 				A10000010000000000000055 /* Rdna2Accel.cpp in Sources */,
+				A10000010000000000000056 /* Rdna2Display.cpp in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

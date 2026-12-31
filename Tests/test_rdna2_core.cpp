@@ -7,6 +7,7 @@
 //
 
 #include <Backends/Rdna2Gfx103/Rdna2Accel.hpp>
+#include <Backends/Rdna2Gfx103/Rdna2Display.hpp>
 #include <Backends/Rdna2Gfx103/Rdna2Firmware.hpp>
 #include <Backends/Rdna2Gfx103/Rdna2Regs.hpp>
 #include <Backends/Rdna2Gfx103/Rdna2Smu.hpp>
@@ -158,12 +159,50 @@ void testCoreHelpers() {
     assert(remapGcHwVersion(0x000A0300U) == 0x000A0300U);
 }
 
+void testDisplayHelpers() {
+    // Remap table must stay strictly sorted ascending by dcn302 for binary search.
+    assert(kDcn302To312RemapCount > 0U);
+    for (size_t i = 1U; i < kDcn302To312RemapCount; ++i) {
+        assert(kDcn302To312RemapTable[i - 1U].dcn302 < kDcn302To312RemapTable[i].dcn302);
+    }
+
+    assert(remapDcn302To312Reg(0x00ABU) == 0x00B0U);
+    assert(remapDcn302To312Reg(0x4103U) == 0x4123U);
+    assert(remapDcn302To312Reg(0x4202U) == 0x4212U);
+    assert(remapDcn302To312Reg(0x1234U) == 0x1234U);
+
+    assert(isDalSmuMailboxReg(kDalSmuMailboxReg));
+    assert(!isDalSmuMailboxReg(kDalSmuMailboxReg + 1U));
+
+    assert(maskDcnPipeDisable(0x00U) == 0x10U);
+    assert(maskDcnPipeDisable(0x03U) == 0x13U);
+    assert(maskDcnPipeDisable(0x10U) == 0x10U);
+
+    assert(rescaleDpDtoPhase(0U) == 0U);
+    assert(rescaleDpDtoPhase(730U) == 600U);
+    assert(rescaleDpDtoPhase(1460U, 600U, 730U) == 1200U);
+
+    assert(evaluateRdna2HybridPolicy(ExternalDgpuKind::None, 0U, false, false) == HybridPolicy::SingleIgpu);
+    assert(evaluateRdna2HybridPolicy(ExternalDgpuKind::None, 0U, false, true) == HybridPolicy::SingleIgpu);
+    assert(evaluateRdna2HybridPolicy(ExternalDgpuKind::NvidiaInactive, 0U, false, false) == HybridPolicy::SingleIgpu);
+    assert(evaluateRdna2HybridPolicy(ExternalDgpuKind::AmdX6000, 0x73BFU, false, false) ==
+           HybridPolicy::YieldToDgpu);
+    assert(evaluateRdna2HybridPolicy(ExternalDgpuKind::AmdX6000, 0x73BFU, true, false) ==
+           HybridPolicy::SingleIgpu);
+    assert(evaluateRdna2HybridPolicy(ExternalDgpuKind::AmdX6000, 0x73BFU, false, true) ==
+           HybridPolicy::HybridActive);
+    assert(evaluateRdna2HybridPolicy(ExternalDgpuKind::NvidiaActive, 0U, false, true) == HybridPolicy::HybridActive);
+    assert(evaluateRdna2HybridPolicy(ExternalDgpuKind::AmdX6000, 0x73FFU, false, true) ==
+           HybridPolicy::ConflictNavi23Refused);
+}
+
 } // namespace
 
 int main() {
     testFirmwareSlicing();
     testVfctAndVbiosAugmentation();
     testCoreHelpers();
-    std::printf("All TurboAPU RDNA2 Core (Rembrandt M1a+M1b) tests passed.\n");
+    testDisplayHelpers();
+    std::printf("All TurboAPU RDNA2 Core (Rembrandt M1a+M1b+M2) tests passed.\n");
     return 0;
 }

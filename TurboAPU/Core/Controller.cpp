@@ -6,6 +6,7 @@
 //  SPDX-License-Identifier: BSD-3-Clause
 //
 
+#include <Backends/Rdna2Gfx103/Rdna2Display.hpp>
 #include <Backends/Rdna2Gfx103/Rdna2Gfx103Backend.hpp>
 #include <Backends/Rdna2Gfx103/Rdna2Regs.hpp>
 #include <Backends/VegaGfx9/VegaGfx9Backend.hpp>
@@ -13,6 +14,7 @@
 #include <Core/Controller.hpp>
 #include <Headers/kern_api.hpp>
 #include <Headers/kern_util.hpp>
+#include <libkern/c++/OSBoolean.h>
 
 namespace TurboAPU {
 
@@ -144,22 +146,45 @@ void Controller::onPatcherLoad(KernelPatcher& patcher) {
 
     hwProfile = lookupApuProfile(pciDevice.deviceId(), pciDevice.pciRevision());
 
-    const auto dualGpu = evaluateDualGpuPolicy(pciDevice.externalDgpuKind(), Config::current().forceIgpu);
-    if (dualGpu == DualGpuDecision::YieldToAmdX6000) {
-        SYSLOG("TurboAPU",
-               "Detected Apple AMDRadeonX6000 dGPU (0x%04X); prioritizing dGPU and skipping iGPU %s (0x%04X)",
-               pciDevice.externalAmdX6000DeviceId(), hwProfile.name, pciDevice.deviceId());
-        pciDevice.publishDiagnostics(hwProfile, "yielded-to-x6000-dgpu");
-        activeBackend = nullptr;
-        return;
-    }
-    if (dualGpu == DualGpuDecision::YieldToNvidiaDriver) {
-        SYSLOG("TurboAPU",
-               "Detected active NVIDIA dGPU (0x%04X); yielding to NVIDIA driver and skipping iGPU %s (0x%04X)",
-               pciDevice.externalNvidiaDeviceId(), hwProfile.name, pciDevice.deviceId());
-        pciDevice.publishDiagnostics(hwProfile, "yielded-to-nvidia-dgpu");
-        activeBackend = nullptr;
-        return;
+    bool rdna2HybridActive = false;
+    if (hwProfile.architecture == ApuArchitecture::Rdna2Gfx103) {
+        const auto hybridPolicy = Rdna2Gfx103::evaluateRdna2HybridPolicy(
+            pciDevice.externalDgpuKind(), pciDevice.externalAmdX6000DeviceId(), Config::current().forceIgpu,
+            Config::current().hybridGpu);
+        if (hybridPolicy == Rdna2Gfx103::HybridPolicy::ConflictNavi23Refused) {
+            SYSLOG("TurboAPU",
+                   "Refusing RDNA 2 hybrid mode: detected Navi 23 dGPU (0x%04X) sharing X6000HWLibs descriptors",
+                   pciDevice.externalAmdX6000DeviceId());
+            pciDevice.publishDiagnostics(hwProfile, "rdna2-navi23-conflict");
+            activeBackend = nullptr;
+            return;
+        }
+        if (hybridPolicy == Rdna2Gfx103::HybridPolicy::YieldToDgpu) {
+            SYSLOG("TurboAPU", "Yielding RDNA 2 iGPU %s (0x%04X) to external dGPU (kind=%u)", hwProfile.name,
+                   pciDevice.deviceId(), static_cast<unsigned>(pciDevice.externalDgpuKind()));
+            pciDevice.publishDiagnostics(hwProfile, "yielded-to-dgpu");
+            activeBackend = nullptr;
+            return;
+        }
+        rdna2HybridActive = (hybridPolicy == Rdna2Gfx103::HybridPolicy::HybridActive);
+    } else {
+        const auto dualGpu = evaluateDualGpuPolicy(pciDevice.externalDgpuKind(), Config::current().forceIgpu);
+        if (dualGpu == DualGpuDecision::YieldToAmdX6000) {
+            SYSLOG("TurboAPU",
+                   "Detected Apple AMDRadeonX6000 dGPU (0x%04X); prioritizing dGPU and skipping iGPU %s (0x%04X)",
+                   pciDevice.externalAmdX6000DeviceId(), hwProfile.name, pciDevice.deviceId());
+            pciDevice.publishDiagnostics(hwProfile, "yielded-to-x6000-dgpu");
+            activeBackend = nullptr;
+            return;
+        }
+        if (dualGpu == DualGpuDecision::YieldToNvidiaDriver) {
+            SYSLOG("TurboAPU",
+                   "Detected active NVIDIA dGPU (0x%04X); yielding to NVIDIA driver and skipping iGPU %s (0x%04X)",
+                   pciDevice.externalNvidiaDeviceId(), hwProfile.name, pciDevice.deviceId());
+            pciDevice.publishDiagnostics(hwProfile, "yielded-to-nvidia-dgpu");
+            activeBackend = nullptr;
+            return;
+        }
     }
 
     if (!hwProfile.supported) {
@@ -207,12 +232,15 @@ void Controller::onPatcherLoad(KernelPatcher& patcher) {
         if (backend.init()) {
             activeBackend = &backend;
             pciDevice.mapMmio(Rdna2Gfx103::kGcBase0 + Rdna2Gfx103::kGcmcVmFbLocationOffset);
+            if (rdna2HybridActive && pciDevice.igpu() != nullptr) {
+                pciDevice.igpu()->setProperty("isLowPower", kOSBooleanTrue);
+            }
             SYSLOG("TurboAPU",
                    "APU=%s (0x%04X rev 0x%02X) DCN=%s VCN=%s extGPU=%d extAmdX6000=%d hybrid=%d",
                    hwProfile.name, pciDevice.deviceId(), pciDevice.pciRevision(), dcnVersionName(hwProfile.dcn),
                    vcnVersionName(hwProfile.vcn), pciDevice.hasExternalGpu() ? 1 : 0,
-                   pciDevice.hasExternalAmdX6000Gpu() ? 1 : 0, Config::current().hybridGpu ? 1 : 0);
-            pciDevice.publishDiagnostics(hwProfile, "rdna2-gfx103-active");
+                   pciDevice.hasExternalAmdX6000Gpu() ? 1 : 0, rdna2HybridActive ? 1 : 0);
+            pciDevice.publishDiagnostics(hwProfile, rdna2HybridActive ? "rdna2-gfx103-hybrid" : "rdna2-gfx103-active");
             activeBackend->processPatcher(patcher);
             return;
         }

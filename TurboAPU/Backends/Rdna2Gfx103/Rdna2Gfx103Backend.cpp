@@ -7,6 +7,7 @@
 //
 
 #include <Backends/Rdna2Gfx103/Rdna2Accel.hpp>
+#include <Backends/Rdna2Gfx103/Rdna2Display.hpp>
 #include <Backends/Rdna2Gfx103/Rdna2Gfx.hpp>
 #include <Backends/Rdna2Gfx103/Rdna2Gfx103Backend.hpp>
 #include <Backends/Rdna2Gfx103/Rdna2Smu.hpp>
@@ -16,6 +17,7 @@
 #include <Firmware/FirmwareStore.hpp>
 #include <Headers/kern_util.hpp>
 #include <Subsystems/Display/AgdpPolicy.hpp>
+#include <Subsystems/Display/Backlight.hpp>
 #include <Subsystems/UserSpace/UserPatchEngine.hpp>
 
 namespace TurboAPU::Rdna2Gfx103 {
@@ -36,6 +38,7 @@ bool Rdna2Gfx103Backend::init() {
     if (initialized) {
         return true;
     }
+    Subsystems::Display::Backlight::init();
     initialized = true;
     return true;
 }
@@ -78,8 +81,14 @@ void Rdna2Gfx103Backend::processKext(KernelPatcher& patcher, size_t id, mach_vm_
         Rdna2Accel::processX6000(patcher, id, slide, size, *pciDev);
     } else if (id == Controller::kextLoadIndex(KextSlot::X6000FB)) {
         Rdna2Accel::processX6000Fb(patcher, id, slide, size, *pciDev);
+        Rdna2Display::processX6000Fb(patcher, id, slide, size, *pciDev, hwProfile);
     } else if (id == Controller::kextLoadIndex(KextSlot::AGDP)) {
         Subsystems::Display::AgdpPolicy::processKext(patcher, Controller::kextInfo(KextSlot::AGDP));
+    } else if (id == Controller::kextLoadIndex(KextSlot::AppleBacklight)) {
+        Subsystems::Display::Backlight::processAppleBacklight(patcher, Controller::kextInfo(KextSlot::AppleBacklight),
+                                                              id, slide, size);
+    } else if (id == Controller::kextLoadIndex(KextSlot::AppleMccs)) {
+        Subsystems::Display::Backlight::processAppleMccsControl(patcher, id, slide, size);
     } else if (id == Controller::kextLoadIndex(KextSlot::Apfs)) {
         Subsystems::UserSpace::UserPatchEngine::processApfs(patcher, id, slide, size);
     }
