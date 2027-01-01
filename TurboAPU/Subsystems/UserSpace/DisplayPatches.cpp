@@ -161,8 +161,8 @@ uint32_t DisplayPatches::scanAndPatchSpan(PatchTargetKind target, uint8_t* data,
                 break;
             }
 
-            uint8_t original[112] {};
-            const bool canCapture = rule.patchLen <= sizeof(original);
+            uint8_t original[CachedSite::kMaxPatchLen] {};
+            const bool canCapture = static_cast<size_t>(rule.patchLen) <= sizeof(original);
             if (canCapture) {
                 for (uint8_t i = 0; i < rule.patchLen; ++i) {
                     original[i] = data[writeOff + i];

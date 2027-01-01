@@ -699,6 +699,26 @@ void testVcn1DecodeAndEncodeGates() {
         assert(tot == 16); // RC stub rules are excluded from the required encoder rule gate (16, not 27)
         dp.vcn1EncoderRuleStats(true, a, tot);
         assert(tot == 16);
+
+        // Regression (0.7.6): shared-cache page eviction must re-apply the 5 long
+        // cave patches (>112 bytes: vda-rc-probe-logger 142B + vda-rc24-code-1..4 255B).
+        PagePatchCache caveCache;
+        caveCache.clear();
+        DisplayPatches caveDp;
+        caveDp.reset(flags, 25u, {}, {}, avcEnc);
+        uint8_t cave4k[4096] {};
+        std::memcpy(cave4k + 0x740, caveSig, sizeof(caveSig));
+        const uint64_t cave4kTag = PagePatchCache::makePageTag(0x9724, 280584192);
+        assert(caveDp.scanAndPatchPage(PatchTargetKind::SharedCache, cave4kTag, cave4k, sizeof(cave4k),
+                                       caveCache, 0, 280584192) == 12);
+        uint8_t cavePatched[4096];
+        std::memcpy(cavePatched, cave4k, sizeof(cavePatched));
+        assert(cavePatched[0x780] == 0x48); // vda-rc-probe-logger
+        assert(cavePatched[0x900] == 0x50); // vda-rc24-code-1
+        uint8_t caveRefault[4096] {};
+        std::memcpy(caveRefault + 0x740, caveSig, sizeof(caveSig));
+        assert(caveCache.reapplyCachedSite(cave4kTag, caveRefault, sizeof(caveRefault), 0, 280584192));
+        assert(std::memcmp(caveRefault, cavePatched, sizeof(cavePatched)) == 0);
     }
 
     testVcn1CapabilityAndGvaRules();

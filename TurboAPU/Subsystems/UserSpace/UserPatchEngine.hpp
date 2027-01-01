@@ -197,8 +197,12 @@ struct CachedSite {
     /// Bytes as they were before our first rewrite of this site. Only GLDriver
     /// sites need this for on-disk verification, but capturing it uniformly keeps
     /// the hot page-in path free of target-kind branching.
-    uint8_t original[112] {};
-    uint8_t replacement[112] {};
+    // VCN1 AVC rate-control cave patches reach 255 bytes (vda-rc24-code-1..4;
+    // vda-rc-probe-logger is 142 bytes). Keep every patch recordable so an
+    // evicted UBC shared-cache page is re-applied completely by reapplyCachedSite().
+    static constexpr uint32_t kMaxPatchLen = 256;
+    uint8_t original[kMaxPatchLen] {};
+    uint8_t replacement[kMaxPatchLen] {};
     bool valid {false};
 };
 
@@ -252,7 +256,7 @@ public:
     bool recordCachedSite(uint64_t pageTag, uint16_t pageOffset, const uint8_t* bytes, uint8_t len,
                           const uint8_t* original = nullptr, uint64_t vnodeKey = 0,
                           uint64_t filePageOffset = 0) {
-        if (pageTag == 0 || bytes == nullptr || len == 0 || len > sizeof(CachedSite::replacement)) {
+        if (pageTag == 0 || bytes == nullptr || len == 0 || static_cast<size_t>(len) > sizeof(CachedSite::replacement)) {
             return false;
         }
         // Capacity must be re-checked under the lock: two threads first-scanning
@@ -301,7 +305,7 @@ public:
         for (uint32_t i = 0; i < siteCount; ++i) {
             const auto& site = sites[i];
             if (!site.valid || site.vnodeKey != vnodeKey || site.length == 0 ||
-                site.length > sizeof(CachedSite::original)) {
+                static_cast<size_t>(site.length) > sizeof(CachedSite::original)) {
                 continue;
             }
             const uint64_t absolute = site.filePageOffset + site.pageOffset;
