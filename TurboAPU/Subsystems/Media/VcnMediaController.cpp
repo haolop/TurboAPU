@@ -27,7 +27,10 @@
 #include <kern/clock.h>
 #include <libkern/OSAtomic.h>
 #include <mach/mach_time.h>
+#include <pexpert/pexpert.h>
+#include <stdio.h>
 #include <string.h>
+#include <sys/proc.h>
 #include <sys/sysctl.h>
 
 SYSCTL_DECL(_debug);
@@ -53,7 +56,21 @@ uint32_t gVcn1HevcEncodeContextsOk {0};
 uint32_t gVcn1StopSkipped {0};
 uint32_t gVcn1ContextsCooldownRejected {0};
 
-// ---- VCN 1.0 self-healing (ported from NootedRed's VCNBridge) ----
+// VCN video-context concurrency quota (vcnmaxctx, default 6, range 1..16).
+// Tracks active VCN video contexts with owning PID/process name, rejects excess context starts so
+// VideoToolbox falls back to software decode instead of overloading the VCN 1.0 firmware, and exposes
+// the live active-owner state in IORegistry diagnostics.
+constexpr uint32_t kVcn1MaxTrackedVideoContexts = 16U;
+constexpr int32_t  kVcn1DefaultMaxVideoContexts = 6;
+void* gVcn1ActiveContextSlots[kVcn1MaxTrackedVideoContexts] {};
+int32_t gVcn1ActiveContextPids[kVcn1MaxTrackedVideoContexts] {};
+char gVcn1ActiveContextNames[kVcn1MaxTrackedVideoContexts][16] {};
+int32_t gVcn1ActiveVideoContexts {0};
+int32_t gVcn1MaxVideoContexts {kVcn1DefaultMaxVideoContexts};
+uint32_t gVcn1QuotaFallbacks {0U};
+bool gVcn1QuotaInitialized {false};
+
+// ---- VCN 1.0 self-healing ----
 // A VCN1 decode submission the firmware never completes leaves VCN0Dec with a pending HW timestamp.
 // IOAcceleratorFamily2 then restarts the channel every few seconds while waiting threads hold GPU
 // locks, and the resulting IPI/NMI starvation freezes the system (pmap watchdog panic). Mitigation:
@@ -87,6 +104,7 @@ constexpr uint32_t kVcnStuckAnyStamp = 0xFFFFFFFFU;
 uint32_t gVcnStuckStamp[3] {0U, 0U, 0U};
 uint32_t gVcnStampTimeouts {0U};
 uint32_t gVcnStampSkips {0U};
+uint32_t gVcnStampRecoveries {0U};
 IORegistryEntry* gAccelEntry {nullptr};
 
 // Runtime diagnostics (0.7.8): the registry snapshot published at kext load used to stay frozen
@@ -161,6 +179,10 @@ using EngineResetFn = bool (*)(void*, uint32_t, uint32_t*);
 using HwInitRingFn = uint32_t (*)(void*);
 using InitVcnContextFn = bool (*)(void*, void*, void*, void*);
 using Vcn1WaitForIdleFn = int (*)(void*);
+using CheckTimestampsFn = void (*)(void*);
+using VcnEngineIsIdleFn = bool (*)(void*);
+using VcnGetHwChannelFn = void* (*)(void*, uint32_t);
+using VcnChannelIsEmptyFn = bool (*)(void*);
 
 struct VmFaultInfo {
     uint64_t address;
@@ -211,8 +233,13 @@ Vcn1WaitForIdleFn gOrgVcn1JpegWait {nullptr};
 ChannelWaitStampFn gOrgWaitForHwStamp {nullptr};
 ChannelSubmitFn gOrgChannelSubmit {nullptr};
 AccelWaitStampFn gOrgAccelWaitForStamp {nullptr};
+CheckTimestampsFn gFnCheckVcnTimestamps {nullptr};
+VcnEngineIsIdleFn gFnVcnEngineIsIdle {nullptr};
+VcnGetHwChannelFn gFnVcnGetHwChannel {nullptr};
+VcnChannelIsEmptyFn gFnVcnChannelIsEmpty {nullptr};
 VideoContextStartFn gOrgVideoContextStart {nullptr};
 VideoContextStopFn gOrgVideoContextStop {nullptr};
+VideoContextStopFn gOrgVideoContextDestroy {nullptr};
 bool gVcn1WaitTimeoutPatched {false};
 uint32_t gVcn1WaitHooks {0U};
 
@@ -333,6 +360,130 @@ void vcnSetCooldown(uint64_t durationNs) {
     __atomic_store_n(&gVcnCooldownUntilNs, vcnNowNs() + durationNs, __ATOMIC_RELEASE);
 }
 
+// ---- VCN 1.0 video-context concurrency quota ----
+void* const kVcn1ReservedContextSlot = reinterpret_cast<void*>(static_cast<uintptr_t>(1));
+
+void initVcn1ContextQuota() {
+    if (__atomic_load_n(&gVcn1QuotaInitialized, __ATOMIC_ACQUIRE)) {
+        return;
+    }
+    int32_t maxCtx = kVcn1DefaultMaxVideoContexts;
+    if (PE_parse_boot_argn("vcnmaxctx", &maxCtx, sizeof(maxCtx))) {
+        if (maxCtx < 1) {
+            maxCtx = 1;
+        } else if (maxCtx > static_cast<int32_t>(kVcn1MaxTrackedVideoContexts)) {
+            maxCtx = static_cast<int32_t>(kVcn1MaxTrackedVideoContexts);
+        }
+    }
+    __atomic_store_n(&gVcn1MaxVideoContexts, maxCtx, __ATOMIC_RELEASE);
+    __atomic_store_n(&gVcn1QuotaInitialized, true, __ATOMIC_RELEASE);
+    vcnTrace("quotaInit", static_cast<uint32_t>(maxCtx), kVcn1MaxTrackedVideoContexts, 0U, 0U);
+}
+
+int findVcn1ContextSlot(void* context) {
+    if (context == nullptr) {
+        return -1;
+    }
+    for (uint32_t i = 0U; i < kVcn1MaxTrackedVideoContexts; ++i) {
+        if (__atomic_load_n(&gVcn1ActiveContextSlots[i], __ATOMIC_ACQUIRE) == context) {
+            return static_cast<int>(i);
+        }
+    }
+    return -1;
+}
+
+int allocateVcn1ContextSlot() {
+    for (uint32_t i = 0U; i < kVcn1MaxTrackedVideoContexts; ++i) {
+        void* expected = nullptr;
+        if (__atomic_compare_exchange_n(&gVcn1ActiveContextSlots[i], &expected, kVcn1ReservedContextSlot,
+                                        false, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) {
+            return static_cast<int>(i);
+        }
+    }
+    return -1;
+}
+
+bool reserveVcn1ContextQuota() {
+    int32_t current = __atomic_load_n(&gVcn1ActiveVideoContexts, __ATOMIC_RELAXED);
+    for (;;) {
+        const int32_t limit = __atomic_load_n(&gVcn1MaxVideoContexts, __ATOMIC_RELAXED);
+        if (current >= limit || current >= static_cast<int32_t>(kVcn1MaxTrackedVideoContexts)) {
+            return false;
+        }
+        if (__atomic_compare_exchange_n(&gVcn1ActiveVideoContexts, &current, current + 1, false,
+                                        __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) {
+            return true;
+        }
+    }
+}
+
+void releaseVcn1ContextQuota() {
+    int32_t current = __atomic_load_n(&gVcn1ActiveVideoContexts, __ATOMIC_RELAXED);
+    while (current > 0) {
+        if (__atomic_compare_exchange_n(&gVcn1ActiveVideoContexts, &current, current - 1, false,
+                                        __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) {
+            return;
+        }
+    }
+}
+
+void fillVcn1ContextOwner(int slot) {
+    if (slot < 0 || slot >= static_cast<int>(kVcn1MaxTrackedVideoContexts)) {
+        return;
+    }
+    char name[16] {};
+    proc_selfname(name, sizeof(name));
+    __atomic_store_n(&gVcn1ActiveContextPids[slot], proc_selfpid(), __ATOMIC_RELEASE);
+    memcpy(gVcn1ActiveContextNames[slot], name, sizeof(gVcn1ActiveContextNames[slot]));
+}
+
+bool untrackVcn1VideoContext(void* context) {
+    if (context == nullptr || context == kVcn1ReservedContextSlot) {
+        return false;
+    }
+    for (uint32_t i = 0U; i < kVcn1MaxTrackedVideoContexts; ++i) {
+        void* expected = context;
+        if (__atomic_compare_exchange_n(&gVcn1ActiveContextSlots[i], &expected, nullptr, false,
+                                        __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) {
+            __atomic_store_n(&gVcn1ActiveContextPids[i], 0, __ATOMIC_RELEASE);
+            memset(gVcn1ActiveContextNames[i], 0, sizeof(gVcn1ActiveContextNames[i]));
+            releaseVcn1ContextQuota();
+            return true;
+        }
+    }
+    return false;
+}
+
+void copyVcn1ActiveOwners(char* out, size_t cap) {
+    if (out == nullptr || cap == 0U) {
+        return;
+    }
+    size_t used = 0U;
+    out[0] = '\0';
+    for (uint32_t i = 0U; i < kVcn1MaxTrackedVideoContexts; ++i) {
+        const void* const slot = __atomic_load_n(&gVcn1ActiveContextSlots[i], __ATOMIC_ACQUIRE);
+        if (slot == nullptr || slot == kVcn1ReservedContextSlot) {
+            continue;
+        }
+        const int32_t pid = __atomic_load_n(&gVcn1ActiveContextPids[i], __ATOMIC_ACQUIRE);
+        char name[16] {};
+        memcpy(name, gVcn1ActiveContextNames[i], sizeof(name) - 1U);
+        const int n = snprintf(out + used, cap - used, "%s%s:%d", used != 0U ? "," : "",
+                               name[0] != '\0' ? name : "?", pid);
+        if (n < 0) {
+            break;
+        }
+        if (static_cast<size_t>(n) >= cap - used) {
+            used = cap - 1U;
+            break;
+        }
+        used += static_cast<size_t>(n);
+    }
+    if (used == 0U) {
+        snprintf(out, cap, "none");
+    }
+}
+
 void withdrawAcceleratorMediaProperties(IORegistryEntry* entry) {
     if (entry == nullptr) {
         return;
@@ -377,22 +528,29 @@ void triggerVcnSelfHealingCooldown(const char* reason) {
     refreshDiagnostics(true);
 }
 
+static inline bool vcnPlausibleKernelPtr(const volatile void* p) {
+    return reinterpret_cast<uintptr_t>(p) >= 0xFFFF800000000000ULL;
+}
+
 // Retires AMDRadeonX6000_AMDHWChannel's pending HW timestamp lock-free (+0x80 submitted,
-// +0x84 completed, +0xC0 timestamp pointer; layout verified across macOS 13-26).
+// +0x84 completed pointer, +0xC0 timestamp pointer; layout verified across macOS 13-26).
 uint32_t retireChannelTimestampLockFree(void* hwChannel) {
     if (hwChannel == nullptr) {
         return 0U;
     }
-    auto* base = static_cast<uint8_t*>(hwChannel);
+    const auto* base = static_cast<const uint8_t*>(hwChannel);
     uint32_t submitted = 0U;
     memcpy(&submitted, base + 0x80U, sizeof(submitted));
-    auto* completedPtr = reinterpret_cast<volatile uint32_t*>(base + 0x84U);
+    volatile uint32_t* completedPtr = nullptr;
+    memcpy(&completedPtr, base + 0x84U, sizeof(completedPtr));
     volatile uint32_t* tsPtr = nullptr;
     memcpy(&tsPtr, base + 0xC0U, sizeof(tsPtr));
-    if (tsPtr != nullptr && tsPtr != completedPtr) {
+    if (completedPtr != nullptr && vcnPlausibleKernelPtr(completedPtr)) {
+        __atomic_store_n(completedPtr, submitted, __ATOMIC_RELEASE);
+    }
+    if (tsPtr != nullptr && vcnPlausibleKernelPtr(tsPtr) && tsPtr != completedPtr) {
         __atomic_store_n(tsPtr, submitted, __ATOMIC_RELEASE);
     }
-    __atomic_store_n(completedPtr, submitted, __ATOMIC_RELEASE);
     return submitted;
 }
 
@@ -459,20 +617,66 @@ uint32_t readVcnStampCompleted(void* self, int stampIdx) {
     auto* base = static_cast<uint8_t*>(self);
     void* hw   = nullptr;
     memcpy(&hw, base + 0x10U, sizeof(hw));
-    if (hw == nullptr) {
+    if (hw == nullptr || !vcnPlausibleKernelPtr(hw)) {
         return 0U;
     }
     void* ch = nullptr;
     memcpy(&ch, static_cast<uint8_t*>(hw) + 0x1A78U + static_cast<size_t>(stampIdx) * 8U, sizeof(ch));
-    if (ch == nullptr) {
+    if (ch == nullptr || !vcnPlausibleKernelPtr(ch)) {
         return 0U;
     }
     volatile uint32_t* completedPtr = nullptr;
     memcpy(&completedPtr, static_cast<uint8_t*>(ch) + 0x1B0U, sizeof(completedPtr));
-    if (completedPtr == nullptr) {
+    if (completedPtr == nullptr || !vcnPlausibleKernelPtr(completedPtr)) {
         return 0U;
     }
     return __atomic_load_n(completedPtr, __ATOMIC_ACQUIRE);
+}
+
+// The original AMDAccelEventMachine::waitForStamp loop calls the software scheduler's
+// checkTimestamps(), which in turn invokes each HW channel's timestampUpdated(). Polling the
+// shared completed pointer directly without that pump leaves the CPU copy stale even while the
+// ring is draining normally, so every wait falsely times out and contextStop's wait_for_idle
+// stalls. Resolve AMDSWScheduler::checkTimestamps (X5000) and pump it on each poll iteration.
+void* getVcnStampScheduler(void* self, int stampIdx) {
+    if (self == nullptr) {
+        return nullptr;
+    }
+    auto* base = static_cast<uint8_t*>(self);
+    void* hw   = nullptr;
+    memcpy(&hw, base + 0x10U, sizeof(hw));
+    if (hw == nullptr || !vcnPlausibleKernelPtr(hw)) {
+        return nullptr;
+    }
+    void* ch = nullptr;
+    memcpy(&ch, static_cast<uint8_t*>(hw) + 0x1A78U + static_cast<size_t>(stampIdx) * 8U, sizeof(ch));
+    if (ch == nullptr || !vcnPlausibleKernelPtr(ch)) {
+        return nullptr;
+    }
+    void* hwChannel = nullptr;
+    memcpy(&hwChannel, static_cast<uint8_t*>(ch) + 0x5C8U, sizeof(hwChannel));
+    if (hwChannel == nullptr || !vcnPlausibleKernelPtr(hwChannel)) {
+        return nullptr;
+    }
+    void* vtable = nullptr;
+    memcpy(&vtable, hwChannel, sizeof(vtable));
+    if (vtable == nullptr || !vcnPlausibleKernelPtr(vtable)) {
+        return nullptr;
+    }
+    void* getSchedulerPtr = nullptr;
+    memcpy(&getSchedulerPtr, static_cast<uint8_t*>(vtable) + 0x3B8U, sizeof(getSchedulerPtr));
+    if (getSchedulerPtr == nullptr || !vcnPlausibleKernelPtr(getSchedulerPtr)) {
+        return nullptr;
+    }
+    auto getScheduler = reinterpret_cast<void* (*)(void*)>(getSchedulerPtr);
+    void* scheduler = getScheduler(hwChannel);
+    return (scheduler != nullptr && vcnPlausibleKernelPtr(scheduler)) ? scheduler : nullptr;
+}
+
+inline void pumpVcnStampScheduler(void* scheduler) {
+    if (scheduler != nullptr && gFnCheckVcnTimestamps != nullptr) {
+        gFnCheckVcnTimestamps(scheduler);
+    }
 }
 
 bool wrapChannelWaitForHwStamp(void* self, uint32_t stamp) {
@@ -527,30 +731,45 @@ uint64_t wrapChannelSubmitCommandBuffer(void* self, void* infoPtr) {
 IOReturn wrapAccelWaitForStamp(void* self, int stampIdx, uint32_t stamp, uint32_t* statusOut) {
     const bool vcnStamp = stampIdx >= kVcnStampIdxFirst && stampIdx <= kVcnStampIdxLast;
     if (vcnStamp) {
-        // Already-known stuck ring (or permanent media failure): retire this wait immediately.
+        // Already-known stuck ring (or permanent media failure): never fabricate a completed
+        // timestamp here, because the caller would hand an unwritten surface to VideoToolbox
+        // (pure red frames: Y=0 / Cb=0 / Cr=255). Return the same timeout status the original
+        // waitForStamp returns on failure and let the cooldown drain/reset the ring.
         if (vcnMediaFailed() || isVcnStampStuck(stampIdx, stamp)) {
             if (statusOut != nullptr) {
                 *statusOut = stamp;
             }
             __atomic_fetch_add(&gVcnStampSkips, 1U, __ATOMIC_RELAXED);
-            return kIOReturnSuccess;
+            return kIOReturnTimeout;
         }
-        // The original AMDAccelEventMachine::waitForStamp blocks in IOAccelEventMachine2's 1 s
-        // polling loop until the HW stamp completes, with no practical bound while the ring is
-        // stuck. finishAllStamps()/AMDAccelVideoContext::contextStop() call this while holding
-        // accelerator locks, so waiting forever deadlocks every GPU client (WindowServer hang,
-        // 17:59:43 watchdog). Poll the completed timestamp here with a bounded budget instead and
-        // only then hand over to the original implementation (which returns immediately once the
-        // stamp has completed and performs its bookkeeping).
+        // Pump the software scheduler timestamp check while waiting, exactly as the original
+        // waitForStamp loop does via its helper call. Without this the completed timestamp never
+        // advances during our polling and every frame hits the recovery path.
+        void* scheduler = getVcnStampScheduler(self, stampIdx);
+        pumpVcnStampScheduler(scheduler);
         uint32_t completed = readVcnStampCompleted(self, stampIdx);
         if (static_cast<int32_t>(completed - stamp) < 0) {
             bool done = false;
-            for (uint32_t i = 0U; i < 100U; ++i) {
-                IOSleep(20U);
+            // Poll briefly at 50 us for fast completions, then use 20 ms sleeps for
+            // the full 2 s safety budget. Pump the scheduler before every read.
+            for (uint32_t i = 0U; i < 40U; ++i) {
+                IODelay(50U);
+                pumpVcnStampScheduler(scheduler);
                 completed = readVcnStampCompleted(self, stampIdx);
                 if (static_cast<int32_t>(completed - stamp) >= 0) {
                     done = true;
                     break;
+                }
+            }
+            if (!done) {
+                for (uint32_t i = 0U; i < 100U; ++i) {
+                    IOSleep(20U);
+                    pumpVcnStampScheduler(scheduler);
+                    completed = readVcnStampCompleted(self, stampIdx);
+                    if (static_cast<int32_t>(completed - stamp) >= 0) {
+                        done = true;
+                        break;
+                    }
                 }
             }
             if (!done) {
@@ -566,7 +785,7 @@ IOReturn wrapAccelWaitForStamp(void* self, int stampIdx, uint32_t stamp, uint32_
                 vcnTrace("stampTO", static_cast<uint32_t>(stampIdx), stamp, completed, 0U);
                 triggerVcnSelfHealingCooldown("AMDAccelEventMachine::waitForStamp timeout");
                 refreshDiagnostics(true);
-                return kIOReturnSuccess;
+                return kIOReturnTimeout;
             }
         }
     }
@@ -585,7 +804,7 @@ IOReturn wrapAccelWaitForStamp(void* self, int stampIdx, uint32_t stamp, uint32_
         vcnTrace("stampRet", static_cast<uint32_t>(stampIdx), stamp, static_cast<uint32_t>(ret), 0U);
         triggerVcnSelfHealingCooldown("AMDAccelEventMachine::waitForStamp error");
         refreshDiagnostics(true);
-        return kIOReturnSuccess;
+        return kIOReturnTimeout;
     }
     return ret;
 }
@@ -598,7 +817,39 @@ bool wrapVideoContextStart(void* self) {
         refreshDiagnostics(true);
         return false;
     }
+    int reservedSlot = -1;
+    if (gVcn1Mode && self != nullptr && findVcn1ContextSlot(self) < 0) {
+        if (!reserveVcn1ContextQuota()) {
+            const uint32_t fallbacks = __atomic_add_fetch(&gVcn1QuotaFallbacks, 1U, __ATOMIC_RELAXED);
+            const int32_t active = __atomic_load_n(&gVcn1ActiveVideoContexts, __ATOMIC_ACQUIRE);
+            const int32_t maxCtx = __atomic_load_n(&gVcn1MaxVideoContexts, __ATOMIC_ACQUIRE);
+            vcnTrace("ctxQuota", static_cast<uint32_t>(active), static_cast<uint32_t>(maxCtx), fallbacks, 0U);
+            DBGLOG("TurboAPU", "VCN1: video context quota reached (%d/%d, fallbacks=%u); software decode fallback",
+                   active, maxCtx, fallbacks);
+            refreshDiagnostics(true);
+            return false;
+        }
+        reservedSlot = allocateVcn1ContextSlot();
+        if (reservedSlot < 0) {
+            releaseVcn1ContextQuota();
+            const uint32_t fallbacks = __atomic_add_fetch(&gVcn1QuotaFallbacks, 1U, __ATOMIC_RELAXED);
+            vcnTrace("ctxQuotaNoSlot", static_cast<uint32_t>(gVcn1MaxVideoContexts), fallbacks, 0U, 0U);
+            refreshDiagnostics(true);
+            return false;
+        }
+        fillVcn1ContextOwner(reservedSlot);
+    }
     const bool ok = gOrgVideoContextStart != nullptr ? gOrgVideoContextStart(self) : false;
+    if (gVcn1Mode && reservedSlot >= 0) {
+        if (ok) {
+            __atomic_store_n(&gVcn1ActiveContextSlots[reservedSlot], self, __ATOMIC_RELEASE);
+        } else {
+            __atomic_store_n(&gVcn1ActiveContextSlots[reservedSlot], nullptr, __ATOMIC_RELEASE);
+            __atomic_store_n(&gVcn1ActiveContextPids[reservedSlot], 0, __ATOMIC_RELEASE);
+            memset(gVcn1ActiveContextNames[reservedSlot], 0, sizeof(gVcn1ActiveContextNames[reservedSlot]));
+            releaseVcn1ContextQuota();
+        }
+    }
     if (ok && gVcn1Mode) {
         // 1.0.1 (ported from VagaVDA 0.7.14): a newly started VCN1 video context begins a fresh
         // ring epoch. Stuck-stamp watermarks from a previous (timed-out) session must not leak in:
@@ -612,7 +863,57 @@ bool wrapVideoContextStart(void* self) {
     return ok;
 }
 
+// VCN1 only: bounded queue drain before tearing down a video context's VMID page tables.
+// Bounded VCN queue drain: wait until the VCN engine is idle and all three HW
+// channels (dec / enc / enc-llq) are empty; bounded to 1 ms spin + 3 ms yield so a wedged
+// ring cannot deadlock accelerator locks. Never runs on VCN 2.x (gVcn1Mode gate).
+void drainVcn1Queues(const char* reason) {
+    if (!gVcn1Mode || gFnVcnEngineIsIdle == nullptr) {
+        return;
+    }
+    void* engine = __atomic_load_n(&gVcn2EngineObj, __ATOMIC_ACQUIRE);
+    if (engine == nullptr || !vcnPlausibleKernelPtr(engine)) {
+        return;
+    }
+    auto isQuiet = [&]() -> bool {
+        if (!gFnVcnEngineIsIdle(engine)) {
+            return false;
+        }
+        if (gFnVcnGetHwChannel != nullptr && gFnVcnChannelIsEmpty != nullptr) {
+            for (uint32_t ringType = 0U; ringType < 3U; ++ringType) {
+                void* ch = gFnVcnGetHwChannel(engine, ringType);
+                if (ch != nullptr && vcnPlausibleKernelPtr(ch) && !gFnVcnChannelIsEmpty(ch)) {
+                    return false;
+                }
+            }
+        }
+        return true;
+    };
+    if (isQuiet()) {
+        return;
+    }
+    for (uint32_t i = 0U; i < 20U; ++i) {
+        IODelay(50U);
+        if (isQuiet()) {
+            return;
+        }
+    }
+    for (uint32_t i = 0U; i < 3U; ++i) {
+        IOSleep(1U);
+        if (isQuiet()) {
+            return;
+        }
+    }
+    vcnTrace("drainTO", gVcn1StopSkipped, gVcnStampRecoveries, gVcnWaitTimeouts, 0U);
+    DBGLOG("TurboAPU", "VCN1 drainVCN(%s): still busy after 4ms; proceeding with context stop",
+           reason != nullptr ? reason : "?");
+}
+
 void wrapVideoContextStop(void* self) {
+    if (gVcn1Mode) {
+        drainVcn1Queues("videoContextStop");
+        untrackVcn1VideoContext(self);
+    }
     if (gOrgVideoContextStop != nullptr) {
         gOrgVideoContextStop(self);
     }
@@ -624,6 +925,19 @@ void wrapVideoContextStop(void* self) {
         vcnTrace("cooldownEnd", 0U, 0U, 0U, 0U);
     }
     refreshDiagnostics(true);
+}
+
+void wrapVideoContextDestroy(void* self) {
+    if (gVcn1Mode) {
+        drainVcn1Queues("videoContextDestroy");
+        untrackVcn1VideoContext(self);
+    }
+    if (gOrgVideoContextDestroy != nullptr) {
+        gOrgVideoContextDestroy(self);
+    }
+    if (gVcn1Mode) {
+        refreshDiagnostics(true);
+    }
 }
 
 bool patchHwVtableSlot(KernelPatcher& patcher, size_t id, const char* symbol, uint32_t oldDisp, uint32_t newDisp,
@@ -2017,6 +2331,9 @@ void VcnMediaController::processX5000(KernelPatcher& patcher, size_t id, mach_vm
 
     gVcnRequested = true;
     gMediaStatus  = gVcn1Mode ? "vcn1-pending" : "vcn2-pending";
+    if (gVcn1Mode) {
+        initVcn1ContextQuota();
+    }
 
     // Always install MMHUB REQ readback barriers on GFX9 VMM & SDMA0 when VCN2 is active.
     patchMmhubMmioBarrier(patcher, id);
@@ -2092,6 +2409,12 @@ void VcnMediaController::processX5000(KernelPatcher& patcher, size_t id, mach_vm
     }
 
     if (gVcn1Mode) {
+        gFnCheckVcnTimestamps = reinterpret_cast<CheckTimestampsFn>(PatchUtils::solveSymbolSafe(
+            patcher, id, "__ZN29AMDRadeonX5000_AMDSWScheduler15checkTimestampsEv"));
+        if (gFnCheckVcnTimestamps == nullptr) {
+            patcher.clearError();
+            DBGLOG("TurboAPU", "VCN1: AMDSWScheduler::checkTimestamps unavailable; waitForStamp will poll raw");
+        }
         // VCN 1.0 self-healing: retire VCN event-machine waits once a reset/cooldown is active.
         mach_vm_address_t original = 0;
         if (PatchUtils::routeSymbolSafe(patcher, id, "__ZN35AMDRadeonX5000_AMDAccelEventMachine12waitForStampEijPj",
@@ -2123,6 +2446,9 @@ void VcnMediaController::processX6000(KernelPatcher& patcher, size_t id, mach_vm
     gCodecCaps           = selectVcnCodecCapabilities(profile, cfg, hasExternalAmdGpu);
     if (codecs == CodecNone) {
         return;
+    }
+    if (gVcn1Mode) {
+        initVcn1ContextQuota();
     }
 
     const auto mcSym = patcher.solveSymbol(id, "__ZN30AMDRadeonX6000_AMDVCN2HWEngine10gMetaClassE");
@@ -2166,6 +2492,14 @@ void VcnMediaController::processX6000(KernelPatcher& patcher, size_t id, mach_vm
         patcher.solveSymbol(id, "__ZN29AMDRadeonX6000_AMDVCNHWEngine10startQueueE21eAMDAccelVideoChannel"));
     gVcnEnableTimestampIrq = reinterpret_cast<VcnBoolFn>(
         patcher.solveSymbol(id, "__ZN29AMDRadeonX6000_AMDVCNHWEngine24enableTimestampInterruptEv"));
+    if (gVcn1Mode) {
+        gFnVcnEngineIsIdle = reinterpret_cast<VcnEngineIsIdleFn>(PatchUtils::solveSymbolSafe(
+            patcher, id, "__ZN30AMDRadeonX6000_AMDVCN2HWEngine6isIdleEv"));
+        gFnVcnGetHwChannel = reinterpret_cast<VcnGetHwChannelFn>(PatchUtils::solveSymbolSafe(
+            patcher, id, "__ZN26AMDRadeonX6000_AMDHWEngine12getHWChannelE18_eAMD_HW_RING_TYPE"));
+        gFnVcnChannelIsEmpty = reinterpret_cast<VcnChannelIsEmptyFn>(PatchUtils::solveSymbolSafe(
+            patcher, id, "__ZN27AMDRadeonX6000_AMDHWChannel7isEmptyEv"));
+    }
     gVcnInitHardware = reinterpret_cast<VcnQueueOpFn>(
         PatchUtils::solveSymbolSafe(patcher, id, "__ZN30AMDRadeonX6000_AMDVCN2HWEngine12initHardwareE21eAMDAccelVideoChannel"));
     gVcnReleaseHardware = reinterpret_cast<VcnQueueOpFn>(
@@ -2330,6 +2664,41 @@ void VcnMediaController::processX6000(KernelPatcher& patcher, size_t id, mach_vm
         routeOptional("__ZN35AMDRadeonX6000_AMDAccelVideoContext11contextStopEv",
                       reinterpret_cast<mach_vm_address_t>(wrapVideoContextStop), org);
         gOrgVideoContextStop = reinterpret_cast<VideoContextStopFn>(org);
+        // AMDAccelVideoContextD2Ev is a 10-byte tail-jump thunk:
+        //   55 48 89 e5 5d e9 <rel32>
+        // Lilu's long/auto route copies 14 bytes into a trampoline without relocating the
+        // embedded e9. When TurboAPU is loaded >2GB away from AMDRadeonX6000 (load address
+        // varies per boot), the trampoline jumps to a garbage address and panics (NX fault).
+        // Only install this hook with a 5-byte short jump; if the wrapper is out of short
+        // range, skip the destructor hook (Start/Stop quota tracking remains active).
+        org = 0;
+        const char* destroySymbol = "__ZN35AMDRadeonX6000_AMDAccelVideoContextD2Ev";
+        const mach_vm_address_t destroyAddr = patcher.solveSymbol(id, destroySymbol, slide, size, false);
+        if (destroyAddr != 0) {
+            const auto* destroyBytes = reinterpret_cast<const uint8_t*>(destroyAddr);
+            const mach_vm_address_t replacement =
+                reinterpret_cast<mach_vm_address_t>(wrapVideoContextDestroy);
+            const mach_vm_address_t diff = replacement - (destroyAddr + 5U);
+            const int32_t rel32 = static_cast<int32_t>(diff);
+            const bool thunkSafe = destroyBytes[0] == 0x55U && destroyBytes[1] == 0x48U &&
+                                   destroyBytes[2] == 0x89U && destroyBytes[3] == 0xE5U &&
+                                   destroyBytes[4] == 0x5DU && destroyBytes[5] == 0xE9U;
+            if (thunkSafe && diff == static_cast<mach_vm_address_t>(rel32)) {
+                KernelPatcher::RouteRequest req {destroySymbol, replacement, org};
+                if (patcher.routeMultipleShort(id, &req, 1, slide, size) && org != 0) {
+                    gOrgVideoContextDestroy = reinterpret_cast<VideoContextStopFn>(org);
+                    __atomic_fetch_add(&gVcnSelfHealHooks, 1U, __ATOMIC_RELAXED);
+                } else {
+                    patcher.clearError();
+                    DBGLOG("TurboAPU", "VCN1: D2Ev short route failed, destructor hook skipped");
+                }
+            } else {
+                DBGLOG("TurboAPU", "VCN1: D2Ev thunk unsafe/out of range, destructor hook skipped");
+            }
+        } else {
+            patcher.clearError();
+            DBGLOG("TurboAPU", "VCN1: D2Ev symbol unavailable, destructor hook skipped");
+        }
         DBGLOG("TurboAPU", "VCN1: self-heal hooks installed=%u", gVcnSelfHealHooks);
     }
 
@@ -2522,6 +2891,18 @@ void VcnMediaController::publishDiagnostics(IORegistryEntry* target) {
                         UserSpace::UserPatchEngine::vcn1EncoderPageScanned() ? 1ULL : 0ULL, 32);
     target->setProperty("turboapu-vcn1-enc-host-vnode",
                         UserSpace::UserPatchEngine::vcn1EncoderHostVnode(), 32);
+    target->setProperty("turboapu-vcn1-stamp-pump", gFnCheckVcnTimestamps != nullptr ? 1ULL : 0ULL, 32);
+    uint32_t drainReady = 0U;
+    if (gFnVcnEngineIsIdle != nullptr) {
+        drainReady |= 1U;
+    }
+    if (gFnVcnGetHwChannel != nullptr) {
+        drainReady |= 2U;
+    }
+    if (gFnVcnChannelIsEmpty != nullptr) {
+        drainReady |= 4U;
+    }
+    target->setProperty("turboapu-vcn1-drain-ready", static_cast<uint64_t>(drainReady), 32);
     target->setProperty("turboapu-vcn-selfheal-hooks", static_cast<uint64_t>(gVcnSelfHealHooks), 32);
     target->setProperty("turboapu-vcn-selfheal-events", static_cast<uint64_t>(gVcnSelfHealEvents), 32);
     target->setProperty("turboapu-vcn-selfheal-streak", static_cast<uint64_t>(gVcnConsecutiveResets), 32);
@@ -2539,8 +2920,21 @@ void VcnMediaController::publishDiagnostics(IORegistryEntry* target) {
     target->setProperty("turboapu-vcn-stuck-mask", static_cast<uint64_t>(stuckMask), 32);
     target->setProperty("turboapu-vcn-stamp-timeouts", static_cast<uint64_t>(gVcnStampTimeouts), 32);
     target->setProperty("turboapu-vcn-stamp-skips", static_cast<uint64_t>(gVcnStampSkips), 32);
+    target->setProperty("turboapu-vcn1-stamp-recoveries", static_cast<uint64_t>(gVcnStampRecoveries), 32);
     target->setProperty("turboapu-vcn1-ctx-cooldown-rejected",
                         static_cast<uint64_t>(gVcn1ContextsCooldownRejected), 32);
+    if (gVcn1Mode) {
+        const int32_t active = __atomic_load_n(&gVcn1ActiveVideoContexts, __ATOMIC_ACQUIRE);
+        const int32_t maxCtx = __atomic_load_n(&gVcn1MaxVideoContexts, __ATOMIC_ACQUIRE);
+        target->setProperty("turboapu-vcn1-max-contexts", static_cast<uint64_t>(maxCtx), 32);
+        target->setProperty("turboapu-vcn1-active-contexts",
+                            static_cast<uint64_t>(active > 0 ? active : 0), 32);
+        target->setProperty("turboapu-vcn1-quota-fallbacks",
+                            static_cast<uint64_t>(__atomic_load_n(&gVcn1QuotaFallbacks, __ATOMIC_ACQUIRE)), 32);
+        char activeOwners[256] {};
+        copyVcn1ActiveOwners(activeOwners, sizeof(activeOwners));
+        target->setProperty("turboapu-vcn1-active-owners", activeOwners);
+    }
     target->setProperty("turboapu-vcn-last-timeout-ch", static_cast<uint64_t>(gLastTimeoutCh), 32);
     target->setProperty("turboapu-vcn-last-timeout-stamp", static_cast<uint64_t>(gLastTimeoutStamp), 32);
     target->setProperty("turboapu-vcn-last-timeout-completed", static_cast<uint64_t>(gLastTimeoutCompleted), 32);

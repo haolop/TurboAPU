@@ -30,7 +30,7 @@ enum CodecMask : uint8_t {
 /**
  * True when a VCN 1.0 APU (Raven / Picasso / Raven2) should run hardware decode.
  *
- * macOS has no native VCN 1.0 driver. Like NootedRed's VCN1 path, decode is
+ * macOS has no native VCN 1.0 driver. On the VCN1 path, decode is
  * driven by the X6000 VCN 2.x engine software stack while the VADriver/2
  * register writes are remapped to SOC15 VCN1 offsets (see the "vcn1-*" rules in
  * Specs/user_patches_gfx9.json). Because that translation is experimental it
